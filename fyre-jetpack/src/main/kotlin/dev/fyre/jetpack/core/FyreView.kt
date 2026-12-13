@@ -1,5 +1,8 @@
 package dev.fyre.jetpack.core
 
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -45,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
@@ -68,6 +72,7 @@ import dev.fyre.bridge.FyreSizeClass
 import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.bridge.FyreViewportMetrics
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * Top-level Jetpack Compose entry point rendering a live [FyreTabSession].
@@ -83,14 +88,16 @@ fun FyreView(
     modifier: Modifier = Modifier,
 ) {
     val engine = session.engine
+    val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val isDark = isSystemInDarkTheme()
 
     // Live RFC 9110 `Accept: text/jetpack+vml; ...` environment profile synchronization.
-    val liveProfile = remember(configuration, density, layoutDirection, isDark) {
+    val liveProfile = remember(context, configuration, density, layoutDirection, isDark) {
         buildLiveClientProfile(
+            context = context,
             configuration = configuration,
             densityScale = density.density,
             fontScale = density.fontScale,
@@ -532,20 +539,74 @@ private fun FyreModalDialog(
     }
 }
 
+private const val FEATURE_LEANBACK = "android.software.leanback"
+private const val FEATURE_XR_API_SPATIAL = "android.software.xr.api.spatial"
+private const val FEATURE_XR_IMMERSIVE = "android.software.xr.immersive"
+private const val FEATURE_XR_HAND_TRACKING = "android.hardware.xr.input.hand_tracking"
+private const val FEATURE_HINGE_ANGLE = "android.hardware.sensor.hinge_angle"
+
+/**
+ * Detects the active Android device family ([FyreTargetPlatform]) from [UiModeManager],
+ * [Configuration.uiMode], [PackageManager] system features, [Build] descriptors, and
+ * [Configuration.smallestScreenWidthDp].
+ */
+fun detectAndroidTargetPlatform(
+    context: Context,
+    configuration: Configuration,
+): FyreTargetPlatform {
+    val uiModeType = configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+    val managerModeType = runCatching {
+        context.getSystemService(UiModeManager::class.java)?.currentModeType
+    }.getOrNull()
+    val pm: PackageManager? = context.packageManager
+
+    val deviceLower = (Build.DEVICE ?: "").lowercase(Locale.US)
+    val productLower = (Build.PRODUCT ?: "").lowercase(Locale.US)
+    val modelLower = (Build.MODEL ?: "").lowercase(Locale.US)
+
+    return when {
+        uiModeType == Configuration.UI_MODE_TYPE_WATCH ||
+            managerModeType == Configuration.UI_MODE_TYPE_WATCH ||
+            pm?.hasSystemFeature(PackageManager.FEATURE_WATCH) == true -> {
+            FyreTargetPlatform.WEAR_OS
+        }
+
+        uiModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            managerModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            pm?.hasSystemFeature(FEATURE_LEANBACK) == true -> {
+            FyreTargetPlatform.ANDROID_TV
+        }
+
+        pm?.hasSystemFeature(FEATURE_XR_API_SPATIAL) == true ||
+            pm?.hasSystemFeature(FEATURE_XR_IMMERSIVE) == true ||
+            pm?.hasSystemFeature(FEATURE_XR_HAND_TRACKING) == true ||
+            deviceLower.contains("xr") ||
+            productLower.contains("xr") -> {
+            FyreTargetPlatform.ANDROID_XR
+        }
+
+        pm?.hasSystemFeature(FEATURE_HINGE_ANGLE) == true ||
+            modelLower.contains("fold") -> {
+            FyreTargetPlatform.FOLDABLE
+        }
+
+        configuration.smallestScreenWidthDp >= 600 -> {
+            FyreTargetPlatform.TABLET
+        }
+
+        else -> FyreTargetPlatform.ANDROID
+    }
+}
+
 internal fun buildLiveClientProfile(
+    context: Context,
     configuration: Configuration,
     densityScale: Float,
     fontScale: Float,
     layoutDirection: LayoutDirection,
     isDarkTheme: Boolean,
 ): FyreClientProfile {
-    val uiModeType = configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
-    val target = when {
-        uiModeType == Configuration.UI_MODE_TYPE_TELEVISION -> FyreTargetPlatform.ANDROID_TV
-        uiModeType == Configuration.UI_MODE_TYPE_WATCH -> FyreTargetPlatform.WEAR_OS
-        configuration.smallestScreenWidthDp >= 600 -> FyreTargetPlatform.TABLET
-        else -> FyreTargetPlatform.ANDROID
-    }
+    val target = detectAndroidTargetPlatform(context = context, configuration = configuration)
 
     val orientation = if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
         FyreInterfaceOrientation.LANDSCAPE

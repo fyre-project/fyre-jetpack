@@ -4,9 +4,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-APP_PACKAGE="dev.fyre.showcase"
+MAIN_PACKAGE="dev.fyre.showcase"
 MAIN_ACTIVITY="dev.fyre.showcase.app.MainActivity"
-APK_PATH="${PROJECT_ROOT}/app/build/outputs/apk/debug/app-debug.apk"
+MAIN_APK_PATH="${PROJECT_ROOT}/app/build/outputs/apk/debug/app-debug.apk"
+
+WEAR_PACKAGE="dev.fyre.showcase.wear"
+WEAR_ACTIVITY="dev.fyre.showcase.wear.WearMainActivity"
+WEAR_APK_PATH="${PROJECT_ROOT}/app-wear/build/outputs/apk/debug/app-wear-debug.apk"
 
 # Auto-detect Android Studio bundled JBR if JAVA_HOME is not explicitly configured.
 if [[ -z "${JAVA_HOME:-}" ]]; then
@@ -31,19 +35,36 @@ fi
 
 usage() {
     cat <<'EOF'
-Usage: ./scripts/run-showcase.sh <command> [options]
+Fyre Jetpack Showcase Multi-Device Launcher
+Supports Android Phone, Tablet, Foldable, Android TV, Wear OS Watch, and Android XR.
 
-Commands:
-  test                      Run the full Gradle unit test suite across all modules
-  build                     Assemble the debug Android APK (:app:assembleDebug)
-  emulator [--route /path]  Boot an AVD if needed, build & install APK, and launch MainActivity
+Usage:
+  ./scripts/run-showcase.sh list                       List all 6 targets, installed AVDs & active ADB devices
+  ./scripts/run-showcase.sh test                       Run the full Gradle unit & Robolectric UI test suite
+  ./scripts/run-showcase.sh build                      Assemble both debug APKs (:app and :app-wear)
+  ./scripts/run-showcase.sh phone [--route /path]      Build & launch :app on Phone AVD (default: dine_pixel_8)
+  ./scripts/run-showcase.sh tablet [--route /path]     Build & launch :app on Tablet AVD (default: fyre_tablet)
+  ./scripts/run-showcase.sh fold [--route /path]       Build & launch :app on Foldable AVD (default: fyre_fold)
+  ./scripts/run-showcase.sh tv [--route /path]         Build & launch :app on Android TV AVD (default: fyre_tv)
+  ./scripts/run-showcase.sh watch [--route /path]      Build & launch :app-wear on Wear OS AVD (default: fyre_watch)
+  ./scripts/run-showcase.sh xr [--route /path]         Build & launch :app on Android XR AVD (default: fyre_xr)
+  ./scripts/run-showcase.sh emulator [--route /path]   Alias for 'phone'
+
+Options for device targets:
+  --route /path          Jump directly to a showcase route (e.g. /vss, /animations, /device-native)
+  --avd <avd_name>       Override auto-selected Android Virtual Device name
+  --no-build             Reuse existing built APK instead of running Gradle assembleDebug
 
 Examples:
+  ./scripts/run-showcase.sh list
   ./scripts/run-showcase.sh test
   ./scripts/run-showcase.sh build
-  ./scripts/run-showcase.sh emulator
-  ./scripts/run-showcase.sh emulator --route /vss
-  ./scripts/run-showcase.sh emulator --route=/lifecycle
+  ./scripts/run-showcase.sh phone --route /vss
+  ./scripts/run-showcase.sh tablet --route /device-native
+  ./scripts/run-showcase.sh fold --route /layout
+  ./scripts/run-showcase.sh tv --route /animations
+  ./scripts/run-showcase.sh watch --route /counter
+  ./scripts/run-showcase.sh xr --route /device-native
 EOF
 }
 
@@ -51,101 +72,373 @@ run_gradle() {
     (cd "${PROJECT_ROOT}" && ./gradlew "$@" --no-daemon)
 }
 
-wait_for_device_boot() {
-    echo "Waiting for Android emulator/device to finish booting..."
-    adb wait-for-device
+list_installed_avds() {
+    if command -v emulator >/dev/null 2>&1; then
+        emulator -list-avds 2>/dev/null | sed '/^[[:space:]]*$/d' || true
+    fi
+}
+
+avd_exists() {
+    local name="$1"
+    list_installed_avds | grep -Fxq "${name}"
+}
+
+default_avd_label_for_target() {
+    case "$1" in
+        phone)  echo "dine_pixel_8" ;;
+        tablet) echo "fyre_tablet" ;;
+        fold)   echo "fyre_fold" ;;
+        tv)     echo "fyre_tv" ;;
+        watch)  echo "fyre_watch" ;;
+        xr)     echo "fyre_xr" ;;
+        *)      echo "" ;;
+    esac
+}
+
+resolve_avd_for_target() {
+    local target="$1"
+    local installed
+    installed="$(list_installed_avds)"
+    if [[ -z "${installed}" ]]; then
+        return 1
+    fi
+
+    local preferred
+    preferred="$(default_avd_label_for_target "${target}")"
+    if [[ -n "${preferred}" ]] && printf '%s\n' "${installed}" | grep -Fxq "${preferred}"; then
+        echo "${preferred}"
+        return 0
+    fi
+
+    local fallback=""
+    case "${target}" in
+        phone)
+            fallback="$(printf '%s\n' "${installed}" | grep -Eiv '(tablet|fold|tv|watch|wear|xr)' | head -n 1 || true)"
+            if [[ -z "${fallback}" ]]; then
+                fallback="$(printf '%s\n' "${installed}" | head -n 1 || true)"
+            fi
+            ;;
+        tablet)
+            fallback="$(printf '%s\n' "${installed}" | grep -Ei 'tablet' | head -n 1 || true)"
+            ;;
+        fold)
+            fallback="$(printf '%s\n' "${installed}" | grep -Ei 'fold' | head -n 1 || true)"
+            ;;
+        tv)
+            fallback="$(printf '%s\n' "${installed}" | grep -Ei '(^|[_-])tv($|[_-])|television|leanback' | head -n 1 || true)"
+            ;;
+        watch)
+            fallback="$(printf '%s\n' "${installed}" | grep -Ei 'watch|wear' | head -n 1 || true)"
+            ;;
+        xr)
+            fallback="$(printf '%s\n' "${installed}" | grep -Ei '(^|[_-])xr($|[_-])|xr' | head -n 1 || true)"
+            ;;
+    esac
+
+    if [[ -n "${fallback}" ]]; then
+        echo "${fallback}"
+        return 0
+    fi
+    return 1
+}
+
+avd_name_for_serial() {
+    local serial="$1"
+    if [[ "${serial}" != emulator-* ]]; then
+        return 1
+    fi
+    adb -s "${serial}" emu avd name 2>/dev/null | tr -d '\r' | head -n 1 || true
+}
+
+find_running_serial_for_avd() {
+    local wanted_avd="$1"
+    if ! command -v adb >/dev/null 2>&1; then
+        return 1
+    fi
+
+    local serial
+    while IFS= read -r serial; do
+        [[ -z "${serial}" ]] && continue
+        local running_avd
+        running_avd="$(avd_name_for_serial "${serial}" || true)"
+        if [[ "${running_avd}" == "${wanted_avd}" ]]; then
+            echo "${serial}"
+            return 0
+        fi
+    done < <(adb devices | awk 'NR>1 && $2=="device" {print $1}')
+
+    return 1
+}
+
+find_first_physical_serial() {
+    if ! command -v adb >/dev/null 2>&1; then
+        return 1
+    fi
+    local serial
+    serial="$(adb devices | awk 'NR>1 && $2=="device" && $1 !~ /^emulator-/ {print $1}' | head -n 1 || true)"
+    if [[ -n "${serial}" ]]; then
+        echo "${serial}"
+        return 0
+    fi
+    return 1
+}
+
+wait_for_serial_boot() {
+    local serial="$1"
+    echo "Waiting for '${serial}' to finish booting..."
+    adb -s "${serial}" wait-for-device
     local tries=0
-    while [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ]]; do
+    while [[ "$(adb -s "${serial}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ]]; do
         tries=$((tries + 1))
         if [[ "${tries}" -gt 120 ]]; then
-            echo "Timed out waiting for Android device boot completion." >&2
+            echo "Timed out waiting for Android device '${serial}' boot completion." >&2
             exit 1
         fi
         sleep 2
     done
-    adb shell input keyevent 82 >/dev/null 2>&1 || true
+    adb -s "${serial}" shell input keyevent 82 >/dev/null 2>&1 || true
 }
 
-ensure_emulator_running() {
+ensure_target_device_running() {
+    local target="$1"
+    local avd_override="${2:-}"
+
     if ! command -v adb >/dev/null 2>&1; then
         echo "Error: 'adb' not found. Ensure Android SDK platform-tools are installed in ~/Library/Android/sdk." >&2
         exit 1
     fi
 
-    local online_devices
-    online_devices="$(adb devices | awk 'NR>1 && $2=="device" {print $1}')"
-    if [[ -n "${online_devices}" ]]; then
-        echo "Using connected Android device/emulator: $(echo "${online_devices}" | head -n 1)"
-        return 0
+    local avd_name=""
+    if [[ -n "${avd_override}" ]]; then
+        avd_name="${avd_override}"
+    else
+        avd_name="$(resolve_avd_for_target "${target}" || true)"
+    fi
+
+    if [[ -n "${avd_name}" ]]; then
+        local existing_serial
+        existing_serial="$(find_running_serial_for_avd "${avd_name}" || true)"
+        if [[ -n "${existing_serial}" ]]; then
+            echo "Using running ${target} emulator '${avd_name}' (${existing_serial})." >&2
+            echo "${existing_serial}"
+            return 0
+        fi
+    fi
+
+    # Fallback to a connected physical Android phone if 'phone' was requested and no AVD is configured.
+    if [[ "${target}" == "phone" && -z "${avd_override}" && -z "${avd_name}" ]]; then
+        local physical_serial
+        physical_serial="$(find_first_physical_serial || true)"
+        if [[ -n "${physical_serial}" ]]; then
+            echo "Using connected physical Android device: ${physical_serial}" >&2
+            echo "${physical_serial}"
+            return 0
+        fi
     fi
 
     if ! command -v emulator >/dev/null 2>&1; then
-        echo "Error: No online Android device found and 'emulator' binary is not available." >&2
+        echo "Error: 'emulator' binary is not available in Android SDK." >&2
         exit 1
     fi
 
-    local avd_name
-    avd_name="$(emulator -list-avds | head -n 1)"
-    if [[ -z "${avd_name}" ]]; then
-        echo "Error: No Android Virtual Devices (AVDs) configured. Create one in Android Studio Device Manager." >&2
+    if [[ -z "${avd_name}" ]] || ! avd_exists "${avd_name}"; then
+        local expected_avd
+        expected_avd="${avd_override:-$(default_avd_label_for_target "${target}")}"
+        echo "Error: No AVD found for target '${target}' (expected '${expected_avd}')." >&2
+        echo "Create an AVD named '${expected_avd}' in Android Studio Device Manager or pass --avd <name>." >&2
+        echo "Run './scripts/run-showcase.sh list' to inspect installed AVDs and connected devices." >&2
         exit 1
     fi
 
-    echo "Booting AVD '${avd_name}'..."
-    nohup emulator -avd "${avd_name}" -no-snapshot-save >/tmp/fyre-jetpack-emulator.log 2>&1 &
-    wait_for_device_boot
+    local log_file="/tmp/fyre-jetpack-emulator-${avd_name}.log"
+    echo "Booting ${target} AVD '${avd_name}' (log: ${log_file})..." >&2
+    nohup emulator -avd "${avd_name}" -no-snapshot-save >"${log_file}" 2>&1 &
+
+    local booted_serial=""
+    local tries=0
+    while [[ -z "${booted_serial}" ]]; do
+        booted_serial="$(find_running_serial_for_avd "${avd_name}" || true)"
+        if [[ -n "${booted_serial}" ]]; then
+            break
+        fi
+        tries=$((tries + 1))
+        if [[ "${tries}" -gt 90 ]]; then
+            echo "Timed out waiting for AVD '${avd_name}' to register with ADB (see ${log_file})." >&2
+            exit 1
+        fi
+        sleep 2
+    done
+
+    wait_for_serial_boot "${booted_serial}" >&2
+    echo "${booted_serial}"
+}
+
+list_targets_and_devices() {
+    echo "=== Supported Fyre Jetpack Targets ==="
+    printf "  %-8s %-12s %-16s %s\n" "TARGET" "MODULE" "PREFERRED AVD" "STATUS"
+    local target
+    for target in phone tablet fold tv watch xr; do
+        local module=":app"
+        if [[ "${target}" == "watch" ]]; then
+            module=":app-wear"
+        fi
+        local preferred
+        preferred="$(default_avd_label_for_target "${target}")"
+        local resolved
+        resolved="$(resolve_avd_for_target "${target}" || true)"
+        local status="missing AVD"
+        if [[ -n "${resolved}" ]]; then
+            local running_serial
+            running_serial="$(find_running_serial_for_avd "${resolved}" || true)"
+            if [[ -n "${running_serial}" ]]; then
+                status="running (${resolved} @ ${running_serial})"
+            else
+                status="ready (${resolved})"
+            fi
+        fi
+        printf "  %-8s %-12s %-16s %s\n" "${target}" "${module}" "${preferred}" "${status}"
+    done
+
+    echo ""
+    echo "=== Installed Android Virtual Devices (AVDs) ==="
+    local avds
+    avds="$(list_installed_avds)"
+    if [[ -n "${avds}" ]]; then
+        printf '%s\n' "${avds}" | sed 's/^/  /'
+    else
+        echo "  (none)"
+    fi
+
+    echo ""
+    echo "=== Active ADB Devices ==="
+    if command -v adb >/dev/null 2>&1; then
+        local found_any=0
+        local line
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            found_any=1
+            local serial state rest
+            serial="$(printf '%s' "${line}" | awk '{print $1}')"
+            state="$(printf '%s' "${line}" | awk '{print $2}')"
+            rest="$(printf '%s' "${line}" | awk '{$1=""; $2=""; sub(/^[[:space:]]+/, ""); print}')"
+            local avd_tag=""
+            if [[ "${state}" == "device" && "${serial}" == emulator-* ]]; then
+                local avd
+                avd="$(avd_name_for_serial "${serial}" || true)"
+                if [[ -n "${avd}" ]]; then
+                    avd_tag=" [avd:${avd}]"
+                fi
+            fi
+            echo "  ${serial}  ${state}${avd_tag}  ${rest}"
+        done < <(adb devices -l | awk 'NR>1 && NF>0')
+        if [[ "${found_any}" -eq 0 ]]; then
+            echo "  (none)"
+        fi
+    else
+        echo "  (adb not found)"
+    fi
+}
+
+launch_target() {
+    local target="$1"
+    shift
+
+    local route_arg=""
+    local avd_override=""
+    local skip_build="${FYRE_SHOWCASE_NO_BUILD:-0}"
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --route)
+                route_arg="${2:-}"
+                shift 2
+                ;;
+            --route=*)
+                route_arg="${1#--route=}"
+                shift
+                ;;
+            --avd)
+                avd_override="${2:-}"
+                shift 2
+                ;;
+            --avd=*)
+                avd_override="${1#--avd=}"
+                shift
+                ;;
+            --no-build)
+                skip_build="1"
+                shift
+                ;;
+            *)
+                echo "Unknown option for '${target}': $1" >&2
+                usage
+                exit 1
+                ;;
+        esac
+    done
+
+    local gradle_task=":app:assembleDebug"
+    local apk_path="${MAIN_APK_PATH}"
+    local app_package="${MAIN_PACKAGE}"
+    local activity_name="${MAIN_ACTIVITY}"
+
+    if [[ "${target}" == "watch" ]]; then
+        gradle_task=":app-wear:assembleDebug"
+        apk_path="${WEAR_APK_PATH}"
+        app_package="${WEAR_PACKAGE}"
+        activity_name="${WEAR_ACTIVITY}"
+    fi
+
+    if [[ "${skip_build}" == "1" && -f "${apk_path}" ]]; then
+        echo "Reusing existing APK: ${apk_path}"
+    else
+        run_gradle "${gradle_task}"
+    fi
+
+    local serial
+    serial="$(ensure_target_device_running "${target}" "${avd_override}")"
+
+    echo "Installing ${apk_path} on ${serial}..."
+    adb -s "${serial}" install -r "${apk_path}"
+
+    if [[ -n "${route_arg}" ]]; then
+        echo "Launching ${app_package}/${activity_name} on ${serial} with route=${route_arg}..."
+        adb -s "${serial}" shell am start -W -n "${app_package}/${activity_name}" --es route "${route_arg}"
+    else
+        echo "Launching ${app_package}/${activity_name} on ${serial}..."
+        adb -s "${serial}" shell am start -W -n "${app_package}/${activity_name}"
+    fi
 }
 
 COMMAND="${1:-}"
-if [[ -z "${COMMAND}" || "${COMMAND}" == "-h" || "${COMMAND}" == "--help" ]]; then
+if [[ -z "${COMMAND}" || "${COMMAND}" == "-h" || "${COMMAND}" == "--help" || "${COMMAND}" == "help" ]]; then
     usage
     exit 0
 fi
 shift
 
 case "${COMMAND}" in
+    list)
+        list_targets_and_devices
+        ;;
+
     test)
         run_gradle test
         ;;
 
     build)
-        run_gradle :app:assembleDebug
-        echo "Built APK: ${APK_PATH}"
+        run_gradle :app:assembleDebug :app-wear:assembleDebug
+        echo "Built APKs:"
+        echo "  Phone/Tablet/Fold/TV/XR: ${MAIN_APK_PATH}"
+        echo "  Wear OS Watch:           ${WEAR_APK_PATH}"
         ;;
 
-    emulator)
-        ROUTE_ARG=""
-        while [[ $# -gt 0 ]]; do
-            case "$1" in
-                --route)
-                    ROUTE_ARG="${2:-}"
-                    shift 2
-                    ;;
-                --route=*)
-                    ROUTE_ARG="${1#--route=}"
-                    shift
-                    ;;
-                *)
-                    echo "Unknown option for emulator: $1" >&2
-                    usage
-                    exit 1
-                    ;;
-            esac
-        done
+    emulator|phone)
+        launch_target "phone" "$@"
+        ;;
 
-        run_gradle :app:assembleDebug
-        ensure_emulator_running
-
-        echo "Installing ${APK_PATH}..."
-        adb install -r "${APK_PATH}"
-
-        if [[ -n "${ROUTE_ARG}" ]]; then
-            echo "Launching ${APP_PACKAGE}/${MAIN_ACTIVITY} with route=${ROUTE_ARG}..."
-            adb shell am start -n "${APP_PACKAGE}/${MAIN_ACTIVITY}" --es route "${ROUTE_ARG}"
-        else
-            echo "Launching ${APP_PACKAGE}/${MAIN_ACTIVITY}..."
-            adb shell am start -n "${APP_PACKAGE}/${MAIN_ACTIVITY}"
-        fi
+    tablet|fold|tv|watch|xr)
+        launch_target "${COMMAND}" "$@"
         ;;
 
     *)

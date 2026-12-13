@@ -10,8 +10,9 @@ Fyre Jetpack translates live server-driven VML trees, atomic `RenderOp` diffs, a
 | --- | --- |
 | **`:fyre-bridge`** | Pure-JVM host protocol (`FyreEngineHost`), `RenderCommit` / `RenderOp` wire types, `FyreControlState`, `FyreClientProfile` (RFC 9110 `Accept: text/jetpack+vml`), `GeometrySnapshot`, `LocalVMLParser`, `LocalVSSEngine`, and `LocalVMLMockHost`. |
 | **`:fyre-jetpack`** | Jetpack Compose Material 3 runtime (`FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreElementRegistry`, `ModifierSyntaxParser`, LRU-cached `ModifierParser`, 4-tier `FyreLifecycleTemplateStore`, `FyreFontRegistry`, `FyreImageLoader`, rich `<Text>` Markdown/inline spans/formatters, Compose animation views, `FullScreenDialog` / `ModalBottomSheet`, and `FyreDiagnostics`). |
-| **`:fyre-showcase-kit`** | Interactive **16-screen Material 3 showcase** at full parity with `liveview-client-swiftui` (`ShowcaseRoute`, `ShowcaseController`, `ShowcaseRootView`, VML fixtures, procedural `ShowcaseImageResourceFetcher`, Google Fonts live loader, and external `/styles/tokens.vss` + `/styles/jetpack.vss` stylesheets). |
-| **`:app`** | Edge-to-edge Android application (`MainActivity`) mounting `ShowcaseRootView` with `--es route <path>` deep-link support. |
+| **`:fyre-showcase-kit`** | Interactive **16-screen multi-device Material 3 showcase** at full parity with `liveview-client-swiftui` (`ShowcaseRoute`, `ShowcaseController`, adaptive `ShowcaseRootView`, 10-foot `TvShowcaseRootView`, circular OLED `WearShowcaseRootView`, spatial `XrShowcaseRootView`, VML fixtures, procedural `ShowcaseImageResourceFetcher`, Google Fonts live loader, and external `/styles/tokens.vss` + `/styles/jetpack.vss` stylesheets). |
+| **`:app`** | Multi-device Android application (`MainActivity`, `dev.fyre.showcase`) supporting Phone, Tablet, Foldable, Android TV (`LEANBACK_LAUNCHER`), and Android XR with `--es route <path>` deep-link support. |
+| **`:app-wear`** | Standalone Wear OS application (`WearMainActivity`, `dev.fyre.showcase.wear`) mounting `WearShowcaseRootView` with circular OLED bezel safety and `--es route <path>` deep-link support. |
 
 ## 16-Screen Showcase Catalog
 
@@ -105,32 +106,44 @@ fun HelloFyreScreen() {
 }
 ```
 
-## Running & Testing
+## Multi-Device Launcher (`./scripts/run-showcase.sh`)
 
-Use `./scripts/run-showcase.sh` (auto-detects Android Studio's JBR and `~/Library/Android/sdk`):
+Use `./scripts/run-showcase.sh` (auto-detects Android Studio's JBR and `~/Library/Android/sdk`) to build, test, and launch across all 6 Android device families:
+
+| Target | Command | Default AVD | Module / APK | Tailored UI Shell |
+| --- | --- | --- | --- | --- |
+| **Phone** | `./scripts/run-showcase.sh phone [--route /vss]` | `dine_pixel_8` | `:app` | Compact Material 3 `ModalNavigationDrawer` + `TopAppBar` |
+| **Tablet** | `./scripts/run-showcase.sh tablet [--route /vss]` | `fyre_tablet` | `:app` | Wide `PermanentNavigationDrawer` split workspace (`>= 840dp`) |
+| **Foldable** | `./scripts/run-showcase.sh fold [--route /vss]` | `fyre_fold` | `:app` | Adaptive hinge-aware Material 3 drawer + `target=foldable` |
+| **Android TV** | `./scripts/run-showcase.sh tv [--route /vss]` | `fyre_tv` | `:app` | 10-foot overscan-safe D-pad focusable `TvShowcaseRootView` |
+| **Wear OS Watch** | `./scripts/run-showcase.sh watch [--route /vss]` | `fyre_watch` | `:app-wear` | Circular OLED `WearShowcaseRootView` pill picker & detail |
+| **Android XR** | `./scripts/run-showcase.sh xr [--route /vss]` | `fyre_xr` | `:app` | Spatial floating-glass `XrShowcaseRootView` + `spatial=window` |
 
 ```bash
+# Inspect all 6 targets, installed AVDs, and active ADB devices
+./scripts/run-showcase.sh list
+
 # Run all unit & Robolectric Compose UI tests
 ./scripts/run-showcase.sh test
 
-# Assemble the debug Android APK
+# Assemble both debug APKs (:app and :app-wear)
 ./scripts/run-showcase.sh build
 
-# Boot emulator (if needed), install APK, and launch the showcase
-./scripts/run-showcase.sh emulator
-./scripts/run-showcase.sh emulator --route /typography
-./scripts/run-showcase.sh emulator --route /animations
-./scripts/run-showcase.sh emulator --route /media
-./scripts/run-showcase.sh emulator --route /navigation
+# Launch on specific Android device families (emulator is an alias for phone)
+./scripts/run-showcase.sh phone
+./scripts/run-showcase.sh tablet --route /device-native
+./scripts/run-showcase.sh fold --route /layout
+./scripts/run-showcase.sh tv --route /animations
+./scripts/run-showcase.sh watch --route /counter
+./scripts/run-showcase.sh xr --route /device-native
 ./scripts/run-showcase.sh emulator --route /vss
-./scripts/run-showcase.sh emulator --route /benchmark
 ```
 
 Or invoke Gradle directly:
 
 ```bash
 JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
-    ./gradlew :fyre-bridge:test :fyre-jetpack:testDebugUnitTest :fyre-showcase-kit:testDebugUnitTest :app:assembleDebug --no-daemon
+    ./gradlew :fyre-bridge:test :fyre-jetpack:testDebugUnitTest :fyre-showcase-kit:testDebugUnitTest :app:assembleDebug :app-wear:assembleDebug --no-daemon
 ```
 
 ## Documentation

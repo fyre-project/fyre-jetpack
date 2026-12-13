@@ -1,5 +1,8 @@
 package dev.fyre.jetpack
 
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.view.KeyEvent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -14,11 +17,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.LayoutDirection
 import dev.fyre.bridge.FyreFontFetchResponse
 import dev.fyre.bridge.FyreFontResourceFetcher
 import dev.fyre.bridge.FyreInputEvent
 import dev.fyre.bridge.FyreNavigationEvent
 import dev.fyre.bridge.FyreNavigationKind
+import dev.fyre.bridge.FyrePrimaryInput
+import dev.fyre.bridge.FyreSpatialMode
+import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.bridge.LocalVMLParser
 import dev.fyre.bridge.ProgrammaticMockHost
 import dev.fyre.bridge.RenderOp
@@ -31,7 +38,8 @@ import dev.fyre.jetpack.core.LocalFyreEngine
 import dev.fyre.jetpack.core.LocalFyreModifierParser
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
-import dev.fyre.jetpack.registry.FyreElementRegistry
+import dev.fyre.jetpack.core.buildLiveClientProfile
+import dev.fyre.jetpack.core.detectAndroidTargetPlatform
 import dev.fyre.jetpack.views.AnimationViews
 import dev.fyre.jetpack.views.TextAndMediaViews
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +53,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowBuild
 import org.robolectric.shadows.ShadowDialog
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
@@ -858,6 +869,146 @@ class FyreJetpackParityTests {
         assertTrue(session.canGoForward)
 
         engine.shutdown()
+    }
+
+    // ============================================================
+    // 5. Multi-Device Target Detection & Client Profile Negotiation
+    // ============================================================
+
+    @Test
+    fun detectAndroidTargetPlatformIdentifiesPhoneTabletFoldableTvWearAndXr() {
+        val context = RuntimeEnvironment.getApplication()
+        val shadowPm = Shadows.shadowOf(context.packageManager)
+
+        val origDevice = Build.DEVICE
+        val origProduct = Build.PRODUCT
+        val origModel = Build.MODEL
+
+        fun resetHardwareState() {
+            shadowPm.setSystemFeature(PackageManager.FEATURE_WATCH, false)
+            shadowPm.setSystemFeature("android.software.leanback", false)
+            shadowPm.setSystemFeature("android.software.xr.api.spatial", false)
+            shadowPm.setSystemFeature("android.software.xr.immersive", false)
+            shadowPm.setSystemFeature("android.hardware.xr.input.hand_tracking", false)
+            shadowPm.setSystemFeature("android.hardware.sensor.hinge_angle", false)
+            ShadowBuild.setDevice("pixel8")
+            ShadowBuild.setProduct("shiba")
+            ShadowBuild.setModel("Pixel 8")
+        }
+
+        fun makeConfig(
+            uiModeType: Int = Configuration.UI_MODE_TYPE_NORMAL,
+            smallestWidthDp: Int = 392,
+            widthDp: Int = 392,
+            heightDp: Int = 844,
+        ): Configuration = Configuration(context.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_TYPE_MASK.inv()) or uiModeType
+            smallestScreenWidthDp = smallestWidthDp
+            screenWidthDp = widthDp
+            screenHeightDp = heightDp
+        }
+
+        try {
+            // 1. Phone default
+            resetHardwareState()
+            val phoneCfg = makeConfig()
+            assertEquals(FyreTargetPlatform.ANDROID, detectAndroidTargetPlatform(context, phoneCfg))
+            val phoneProfile = buildLiveClientProfile(context, phoneCfg, 3.0f, 1.0f, LayoutDirection.Ltr, false)
+            assertEquals(FyreTargetPlatform.ANDROID, phoneProfile.target)
+            assertEquals(FyrePrimaryInput.TOUCH, phoneProfile.input)
+            assertEquals(FyreSpatialMode.NONE, phoneProfile.spatial)
+
+            // 2. Tablet (smallestScreenWidthDp >= 600)
+            resetHardwareState()
+            val tabletCfg = makeConfig(smallestWidthDp = 800, widthDp = 1280, heightDp = 800)
+            assertEquals(FyreTargetPlatform.TABLET, detectAndroidTargetPlatform(context, tabletCfg))
+            val tabletProfile = buildLiveClientProfile(context, tabletCfg, 2.0f, 1.0f, LayoutDirection.Ltr, false)
+            assertEquals(FyreTargetPlatform.TABLET, tabletProfile.target)
+            assertEquals(FyrePrimaryInput.TOUCH, tabletProfile.input)
+
+            // 3. Foldable (hinge sensor feature AND Build.MODEL containing "fold")
+            resetHardwareState()
+            shadowPm.setSystemFeature("android.hardware.sensor.hinge_angle", true)
+            val foldCfg = makeConfig(smallestWidthDp = 700, widthDp = 840, heightDp = 700)
+            assertEquals(FyreTargetPlatform.FOLDABLE, detectAndroidTargetPlatform(context, foldCfg))
+
+            resetHardwareState()
+            ShadowBuild.setModel("Pixel 9 Pro Fold")
+            assertEquals(FyreTargetPlatform.FOLDABLE, detectAndroidTargetPlatform(context, foldCfg))
+            val foldProfile = buildLiveClientProfile(context, foldCfg, 2.5f, 1.0f, LayoutDirection.Ltr, true)
+            assertEquals(FyreTargetPlatform.FOLDABLE, foldProfile.target)
+
+            // 4. Android TV (UI_MODE_TYPE_TELEVISION AND leanback feature)
+            resetHardwareState()
+            val tvCfg = makeConfig(
+                uiModeType = Configuration.UI_MODE_TYPE_TELEVISION,
+                smallestWidthDp = 540,
+                widthDp = 960,
+                heightDp = 540,
+            )
+            assertEquals(FyreTargetPlatform.ANDROID_TV, detectAndroidTargetPlatform(context, tvCfg))
+
+            resetHardwareState()
+            shadowPm.setSystemFeature("android.software.leanback", true)
+            val tvFeatureCfg = makeConfig(smallestWidthDp = 640, widthDp = 960, heightDp = 540)
+            assertEquals(FyreTargetPlatform.ANDROID_TV, detectAndroidTargetPlatform(context, tvFeatureCfg))
+            val tvProfile = buildLiveClientProfile(context, tvFeatureCfg, 2.0f, 1.0f, LayoutDirection.Ltr, true)
+            assertEquals(FyreTargetPlatform.ANDROID_TV, tvProfile.target)
+            assertEquals(FyrePrimaryInput.FOCUS, tvProfile.input)
+
+            // 5. Wear OS (UI_MODE_TYPE_WATCH AND FEATURE_WATCH)
+            resetHardwareState()
+            val watchCfg = makeConfig(
+                uiModeType = Configuration.UI_MODE_TYPE_WATCH,
+                smallestWidthDp = 192,
+                widthDp = 192,
+                heightDp = 192,
+            )
+            assertEquals(FyreTargetPlatform.WEAR_OS, detectAndroidTargetPlatform(context, watchCfg))
+
+            resetHardwareState()
+            shadowPm.setSystemFeature(PackageManager.FEATURE_WATCH, true)
+            assertEquals(FyreTargetPlatform.WEAR_OS, detectAndroidTargetPlatform(context, makeConfig()))
+            val watchProfile = buildLiveClientProfile(context, watchCfg, 2.0f, 1.0f, LayoutDirection.Ltr, true)
+            assertEquals(FyreTargetPlatform.WEAR_OS, watchProfile.target)
+            assertEquals(FyrePrimaryInput.CROWN, watchProfile.input)
+
+            // 6. Android XR (spatial API, immersive, hand tracking, and Build.DEVICE/PRODUCT)
+            for (xrFeature in listOf(
+                "android.software.xr.api.spatial",
+                "android.software.xr.immersive",
+                "android.hardware.xr.input.hand_tracking",
+            )) {
+                resetHardwareState()
+                shadowPm.setSystemFeature(xrFeature, true)
+                val xrCfg = makeConfig(smallestWidthDp = 800, widthDp = 1280, heightDp = 720)
+                assertEquals(
+                    "Expected ANDROID_XR for feature $xrFeature",
+                    FyreTargetPlatform.ANDROID_XR,
+                    detectAndroidTargetPlatform(context, xrCfg),
+                )
+            }
+
+            resetHardwareState()
+            ShadowBuild.setDevice("emu64a_xr")
+            val xrDeviceCfg = makeConfig(smallestWidthDp = 800, widthDp = 1280, heightDp = 720)
+            assertEquals(FyreTargetPlatform.ANDROID_XR, detectAndroidTargetPlatform(context, xrDeviceCfg))
+
+            resetHardwareState()
+            ShadowBuild.setProduct("sdk_gphone_xr_arm64")
+            assertEquals(FyreTargetPlatform.ANDROID_XR, detectAndroidTargetPlatform(context, xrDeviceCfg))
+            val xrProfile = buildLiveClientProfile(context, xrDeviceCfg, 2.0f, 1.0f, LayoutDirection.Ltr, true)
+            assertEquals(FyreTargetPlatform.ANDROID_XR, xrProfile.target)
+            assertEquals(FyrePrimaryInput.GAZE, xrProfile.input)
+            assertEquals(FyreSpatialMode.WINDOW, xrProfile.spatial)
+            assertTrue(xrProfile.acceptHeaderValue.contains("target=xr"))
+            assertTrue(xrProfile.acceptHeaderValue.contains("spatial=window"))
+        } finally {
+            resetHardwareState()
+            ShadowBuild.setDevice(origDevice)
+            ShadowBuild.setProduct(origProduct)
+            ShadowBuild.setModel(origModel)
+        }
     }
 
     // ============================================================

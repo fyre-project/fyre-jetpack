@@ -1,13 +1,19 @@
 package dev.fyre.showcase
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import dev.fyre.bridge.FyreConnectionState
 import dev.fyre.bridge.FyreDialogResponse
 import dev.fyre.bridge.FyreLifecycleTemplateKind
@@ -766,6 +772,181 @@ class ShowcaseFixturesTests {
                         acceptNode.textContent.contains("target=${target.wireValue}"),
                 )
             }
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 12. Multi-Device Shells: TvShowcaseRootView, WearShowcaseRootView,
+    //     XrShowcaseRootView & ShowcaseRootView auto-dispatch.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun allShowcaseRoutesProvideConciseWatchTitles() {
+        for (route in ShowcaseRoute.entries) {
+            assertTrue("Expected non-blank watchTitle for ${route.path}", route.watchTitle.isNotBlank())
+            assertTrue(
+                "Expected concise watchTitle (<= 16 chars) for ${route.path}, got '${route.watchTitle}'",
+                route.watchTitle.length <= 16,
+            )
+        }
+    }
+
+    @Test
+    fun tvShowcaseRootViewRendersNavigatesAndInspectsWithZeroDiagnostics(): Unit = runBlocking {
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.COUNTER,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            composeRule.setContent {
+                TvShowcaseRootView(
+                    initialRoute = ShowcaseRoute.COUNTER,
+                    controller = controller,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("Android TV · 10-Foot").assertExists()
+            composeRule.onNodeWithText("Source").assertExists()
+            composeRule.onNodeWithText("Reload").assertExists()
+
+            // Navigate to /vss from the TV rail and toggle the trailing TV Source Inspector panel.
+            composeRule.onAllNodesWithText(ShowcaseRoute.VSS_STYLESHEETS.title).onFirst().performClick()
+            composeRule.waitForIdle()
+            assertEquals(ShowcaseRoute.VSS_STYLESHEETS, controller.selectedRoute)
+
+            composeRule.onNodeWithText("Source").performClick()
+            composeRule.waitForIdle()
+            assertTrue(controller.showSourceInspector)
+            composeRule.onNodeWithText("Source Inspector").assertExists()
+
+            composeRule.onNodeWithText("Close").performClick()
+            composeRule.waitForIdle()
+            assertFalse(controller.showSourceInspector)
+
+            val session = controller.sessionsByRoute[ShowcaseRoute.VSS_STYLESHEETS]
+            assertNotNull("Expected active TV session for /vss", session)
+            val problems = session!!.debugDiagnostics.filter {
+                it.severity == FyreDiagnosticSeverity.WARNING || it.severity == FyreDiagnosticSeverity.ERROR
+            }
+            assertTrue("Expected zero TV diagnostics, got: $problems", problems.isEmpty())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun wearShowcaseRootViewRendersRoundPickerAndLiveDetailWithZeroDiagnostics(): Unit = runBlocking {
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.COUNTER,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            composeRule.setContent {
+                val baseConfig = LocalConfiguration.current
+                val roundWatchConfig = Configuration(baseConfig).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_TYPE_MASK.inv()) or Configuration.UI_MODE_TYPE_WATCH
+                    screenLayout = (screenLayout and Configuration.SCREENLAYOUT_ROUND_MASK.inv()) or
+                        Configuration.SCREENLAYOUT_ROUND_YES
+                    screenWidthDp = 210
+                    screenHeightDp = 210
+                    smallestScreenWidthDp = 210
+                }
+                CompositionLocalProvider(LocalConfiguration provides roundWatchConfig) {
+                    WearShowcaseRootView(
+                        initialRoute = null,
+                        controller = controller,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Initial state: circular OLED route picker with concise watchTitles.
+            composeRule.onNodeWithText("Fyre Watch").assertExists()
+            composeRule.onNodeWithText(ShowcaseRoute.COUNTER.watchTitle).assertExists()
+            composeRule.onNodeWithText(ShowcaseRoute.VSS_STYLESHEETS.watchTitle).assertExists()
+
+            // Tap "Counter" pill -> opens live FyreView detail with slim "← Routes" chip and status pill.
+            composeRule.onNodeWithText(ShowcaseRoute.COUNTER.watchTitle).performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("← Routes").assertExists()
+            composeRule.onNodeWithText("0 diag", substring = true).assertExists()
+
+            val session = controller.sessionsByRoute[ShowcaseRoute.COUNTER]
+            assertNotNull("Expected live Wear OS session for /counter", session)
+            val problems = session!!.debugDiagnostics.filter {
+                it.severity == FyreDiagnosticSeverity.WARNING || it.severity == FyreDiagnosticSeverity.ERROR
+            }
+            assertTrue("Expected zero Wear OS diagnostics, got: $problems", problems.isEmpty())
+
+            // Tap "← Routes" -> returns cleanly to the circular route picker.
+            composeRule.onNodeWithText("← Routes").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Fyre Watch").assertExists()
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun wearShowcaseRootViewOpensDirectlyWhenInitialRouteProvided(): Unit = runBlocking {
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.VSS_STYLESHEETS,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            composeRule.setContent {
+                WearShowcaseRootView(
+                    initialRoute = ShowcaseRoute.VSS_STYLESHEETS,
+                    controller = controller,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("← Routes").assertExists()
+            composeRule.onNodeWithText(ShowcaseRoute.VSS_STYLESHEETS.watchTitle).assertExists()
+            val session = controller.sessionsByRoute[ShowcaseRoute.VSS_STYLESHEETS]
+            assertNotNull("Expected direct deep-link Wear OS session for /vss", session)
+            val problems = session!!.debugDiagnostics.filter {
+                it.severity == FyreDiagnosticSeverity.WARNING || it.severity == FyreDiagnosticSeverity.ERROR
+            }
+            assertTrue("Expected zero Wear OS /vss diagnostics, got: $problems", problems.isEmpty())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun showcaseRootViewAutoDispatchesToXrShellWithZeroDiagnostics(): Unit = runBlocking {
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.COUNTER,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            composeRule.setContent {
+                ShowcaseRootView(
+                    initialRoute = ShowcaseRoute.COUNTER,
+                    controller = controller,
+                    targetPlatformOverride = FyreTargetPlatform.ANDROID_XR,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("Fyre XR").assertExists()
+            composeRule.onNodeWithText("XR Window").assertExists()
+
+            val session = controller.sessionsByRoute[ShowcaseRoute.COUNTER]
+            assertNotNull("Expected active XR session", session)
+            val problems = session!!.debugDiagnostics.filter {
+                it.severity == FyreDiagnosticSeverity.WARNING || it.severity == FyreDiagnosticSeverity.ERROR
+            }
+            assertTrue("Expected zero XR diagnostics, got: $problems", problems.isEmpty())
         } finally {
             controller.shutdown()
         }

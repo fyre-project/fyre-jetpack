@@ -1,10 +1,14 @@
 package dev.fyre.showcase
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -15,10 +19,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Menu
@@ -45,6 +53,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -53,6 +62,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,30 +75,47 @@ import dev.fyre.bridge.FyreConnectionState
 import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.jetpack.core.FyreTabSession
 import dev.fyre.jetpack.core.FyreView
+import dev.fyre.jetpack.core.detectAndroidTargetPlatform
 import dev.fyre.showcase.fixtures.ShowcaseFixtures
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Adaptive Material 3 root UI for the 16-screen Fyre Jetpack Showcase.
+ * Adaptive multi-device Material 3 root UI for the 16-screen Fyre Jetpack Showcase across
+ * **Phone, Tablet, Foldable, Android TV, Wear OS, and Android XR**.
  *
- * - Wide screens (`>= 840dp`): permanent navigation drawer + live detail canvas.
- * - Compact screens (`< 840dp`): `ModalNavigationDrawer` + Material 3 `TopAppBar`.
- * - Contextual simulator bars on `/device-native` (6 Android targets) and `/lifecycle` (Online /
- *   Offline Cache Hit / Offline Cache Miss / HTTP 503 / Reconnect).
- * - Live Source Inspector sheet supporting `VML`, `jetpack.vss`, and `tokens.vss` tabs.
+ * Automatically dispatches via [detectAndroidTargetPlatform] to:
+ * - **Wear OS**: Circular-safe dark OLED [WearShowcaseRootView] pill picker & detail shell.
+ * - **Android TV**: Overscan-safe 10-foot D-pad focusable [TvShowcaseRootView] rail & canvas.
+ * - **Android XR**: Spatial floating-glass [XrShowcaseRootView] with detached orbiter controls.
+ * - **Phone / Tablet / Foldable**: Material 3 adaptive drawer (`PermanentNavigationDrawer` at
+ *   `>= 840dp` wide, `ModalNavigationDrawer` + `TopAppBar` below `840dp`) with contextual
+ *   simulator bars and live Source Inspector sheet (`VML`, `jetpack.vss`, `tokens.vss`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShowcaseRootView(
     initialRoute: ShowcaseRoute = ShowcaseRoute.COUNTER,
-    controller: ShowcaseController = remember(initialRoute) { ShowcaseController(initialRoute = initialRoute) },
+    controller: ShowcaseController = remember { ShowcaseController(initialRoute = initialRoute) },
     modifier: Modifier = Modifier,
+    targetPlatformOverride: FyreTargetPlatform? = null,
+    startWatchInDetail: Boolean = false,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val detectedPlatform = targetPlatformOverride ?: remember(context, configuration) {
+        detectAndroidTargetPlatform(context = context, configuration = configuration)
+    }
 
-    LaunchedEffect(controller) {
-        controller.start()
+    LaunchedEffect(controller, detectedPlatform, startWatchInDetail) {
+        if (detectedPlatform == FyreTargetPlatform.WEAR_OS && !startWatchInDetail) {
+            if (!controller.engine.isStarted) {
+                controller.engine.start()
+            }
+        } else {
+            controller.start()
+        }
     }
 
     LaunchedEffect(initialRoute) {
@@ -99,6 +130,39 @@ fun ShowcaseRootView(
                 controller.shutdown()
             }
         }
+    }
+
+    when (detectedPlatform) {
+        FyreTargetPlatform.WEAR_OS -> {
+            WearShowcaseShell(
+                controller = controller,
+                explicitRoute = if (startWatchInDetail) initialRoute else null,
+                startInDetail = startWatchInDetail,
+                modifier = modifier,
+            )
+            return
+        }
+
+        FyreTargetPlatform.ANDROID_TV -> {
+            TvShowcaseShell(
+                controller = controller,
+                modifier = modifier,
+            )
+            return
+        }
+
+        FyreTargetPlatform.ANDROID_XR -> {
+            XrShowcaseShell(
+                controller = controller,
+                modifier = modifier,
+            )
+            return
+        }
+
+        FyreTargetPlatform.ANDROID,
+        FyreTargetPlatform.TABLET,
+        FyreTargetPlatform.FOLDABLE,
+        -> Unit
     }
 
     val activeRoute = controller.selectedRoute
@@ -171,6 +235,407 @@ fun ShowcaseRootView(
                 session = activeSession,
                 onDismiss = { controller.showSourceInspector = false },
             )
+        }
+    }
+}
+
+private val XrBackdropColor = Color(0xFF0C111E)
+private val XrGlassPanelColor = Color(0xFF151E30)
+private val XrGlassElevatedColor = Color(0xFF1D2940)
+private val XrGlassBorderColor = Color(0x38FFFFFF)
+private val XrAccentPink = Color(0xFFF472B6)
+private val XrAccentSky = Color(0xFF38BDF8)
+
+private val XrSpatialColorScheme = darkColorScheme(
+    primary = XrAccentSky,
+    onPrimary = Color(0xFF041422),
+    primaryContainer = Color(0xFF164E63),
+    onPrimaryContainer = Color(0xFFE0F2FE),
+    secondary = XrAccentPink,
+    onSecondary = Color(0xFF2B0718),
+    secondaryContainer = Color(0xFF4A1533),
+    onSecondaryContainer = Color(0xFFFCE7F3),
+    background = XrBackdropColor,
+    onBackground = Color(0xFFF8FAFC),
+    surface = XrGlassPanelColor,
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = XrGlassElevatedColor,
+    onSurfaceVariant = Color(0xFFA5B4CE),
+    surfaceContainerLowest = Color(0xFF080C17),
+    surfaceContainerLow = Color(0xFF11192A),
+    surfaceContainer = XrGlassPanelColor,
+    surfaceContainerHigh = XrGlassElevatedColor,
+    surfaceContainerHighest = Color(0xFF263550),
+    outline = Color(0xFF475569),
+    outlineVariant = XrGlassBorderColor,
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF450A0A),
+    onErrorContainer = Color(0xFFFECACA),
+)
+
+/**
+ * Spatial floating-glass Android XR root shell for the 16-screen Fyre Jetpack Showcase.
+ *
+ * Uses detached rounded glass panels (`28.dp` corner radius, luminous hairline borders),
+ * generous gaze-friendly navigation pills, a floating top orbiter bar (`XR Window`), and a
+ * non-colliding trailing spatial inspector pane.
+ */
+@Composable
+fun XrShowcaseRootView(
+    initialRoute: ShowcaseRoute = ShowcaseRoute.COUNTER,
+    controller: ShowcaseController = remember { ShowcaseController(initialRoute = initialRoute) },
+    modifier: Modifier = Modifier,
+) {
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(controller) {
+        controller.start()
+    }
+
+    LaunchedEffect(initialRoute) {
+        if (controller.selectedRoute != initialRoute) {
+            controller.selectRoute(initialRoute)
+        }
+    }
+
+    DisposableEffect(controller) {
+        onDispose {
+            coroutineScope.launch {
+                controller.shutdown()
+            }
+        }
+    }
+
+    XrShowcaseShell(
+        controller = controller,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun XrShowcaseShell(
+    controller: ShowcaseController,
+    modifier: Modifier = Modifier,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val activeRoute = controller.selectedRoute
+    val activeSession = controller.sessionsByRoute[activeRoute]
+
+    MaterialTheme(colorScheme = XrSpatialColorScheme) {
+        Surface(
+            color = XrBackdropColor,
+            contentColor = Color(0xFFF8FAFC),
+            modifier = modifier.fillMaxSize(),
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isWideSpatial = maxWidth >= 720.dp
+                val outerPad = if (isWideSpatial) 20.dp else 10.dp
+                val railWidth = if (isWideSpatial) 276.dp else 172.dp
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(outerPad),
+                    horizontalArrangement = Arrangement.spacedBy(if (isWideSpatial) 16.dp else 10.dp),
+                ) {
+                    // Floating Left Spatial Orbiter Rail
+                    Surface(
+                        color = XrGlassPanelColor,
+                        shape = RoundedCornerShape(28.dp),
+                        border = BorderStroke(1.dp, XrGlassBorderColor),
+                        modifier = Modifier
+                            .width(railWidth)
+                            .fillMaxHeight(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(XrAccentPink.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = XrAccentPink,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Fyre XR",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = "spatial=window · gaze",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Color(0xFFA5B4CE),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = XrGlassBorderColor)
+
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                for (section in ShowcaseSection.entries) {
+                                    item(key = "xr_sec_${section.name}") {
+                                        Text(
+                                            text = section.title.uppercase(Locale.US),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFA5B4CE),
+                                            modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 2.dp),
+                                        )
+                                    }
+                                    items(items = section.routes, key = { it.path }) { route ->
+                                        val isSelected = route == activeRoute
+                                        Surface(
+                                            color = if (isSelected) {
+                                                route.accentColor.copy(alpha = 0.24f)
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            shape = CircleShape,
+                                            border = if (isSelected) {
+                                                BorderStroke(1.dp, route.accentColor.copy(alpha = 0.7f))
+                                            } else {
+                                                null
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(role = Role.Button) {
+                                                    coroutineScope.launch { controller.selectRoute(route) }
+                                                },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(route.accentColor.copy(alpha = 0.22f)),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = route.icon,
+                                                        contentDescription = null,
+                                                        tint = route.accentColor,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = route.title,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Main Spatial Window + Floating Top Orbiter
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        // Floating Spatial Orbiter Pill
+                        Surface(
+                            color = XrGlassElevatedColor,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, XrGlassBorderColor),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    color = XrAccentPink.copy(alpha = 0.20f),
+                                    shape = CircleShape,
+                                ) {
+                                    Text(
+                                        text = "XR Window",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = XrAccentPink,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activeRoute.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val displayPath = activeSession?.currentURL
+                                        ?.removePrefix(ShowcaseFixtures.BASE_ORIGIN)
+                                        ?.ifBlank { activeRoute.path }
+                                        ?: activeRoute.path
+                                    Text(
+                                        text = "$displayPath · ${activeSession?.store?.nodeCount ?: 0} nodes",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Color(0xFFA5B4CE),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(onClick = { controller.showSourceInspector = !controller.showSourceInspector }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Code,
+                                        contentDescription = "Inspect VML and VSS source",
+                                        tint = if (controller.showSourceInspector) XrAccentSky else Color.White,
+                                    )
+                                }
+                                IconButton(onClick = { coroutineScope.launch { controller.reloadCurrentRoute() } }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Reload current screen",
+                                        tint = Color.White,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Elevated Spatial Panel Canvas + Optional Trailing Spatial Inspector
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Surface(
+                                color = XrGlassPanelColor,
+                                shape = RoundedCornerShape(28.dp),
+                                border = BorderStroke(1.dp, XrGlassBorderColor),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                            ) {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    when (activeRoute) {
+                                        ShowcaseRoute.DEVICE_NATIVE -> {
+                                            DeviceTargetSimulatorBar(
+                                                selectedTarget = controller.simulatedTarget,
+                                                onSelectTarget = { target ->
+                                                    coroutineScope.launch { controller.selectSimulatedTarget(target) }
+                                                },
+                                            )
+                                            HorizontalDivider(color = XrGlassBorderColor)
+                                        }
+
+                                        ShowcaseRoute.LIFECYCLE_AND_PWA -> {
+                                            LifecycleSimulatorBar(
+                                                isOfflineSimulated = controller.isOfflineSimulated,
+                                                connectionState = activeSession?.connectionState,
+                                                onOnline = {
+                                                    coroutineScope.launch { controller.simulateLifecycleOnline() }
+                                                },
+                                                onOfflineCacheHit = {
+                                                    coroutineScope.launch {
+                                                        controller.simulateLifecycleOfflineCacheHit()
+                                                    }
+                                                },
+                                                onOfflineCacheMiss = {
+                                                    coroutineScope.launch {
+                                                        controller.simulateLifecycleOfflineCacheMiss()
+                                                    }
+                                                },
+                                                onHttp503 = {
+                                                    coroutineScope.launch { controller.simulateLifecycleHttp503() }
+                                                },
+                                                onReconnect = {
+                                                    coroutineScope.launch { controller.reconnectLifecycle() }
+                                                },
+                                            )
+                                            HorizontalDivider(color = XrGlassBorderColor)
+                                        }
+
+                                        else -> Unit
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f),
+                                    ) {
+                                        if (activeSession != null) {
+                                            FyreView(session = activeSession, modifier = Modifier.fillMaxSize())
+                                        } else {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                CircularProgressIndicator(color = XrAccentSky)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (controller.showSourceInspector) {
+                                Surface(
+                                    color = XrGlassPanelColor,
+                                    shape = RoundedCornerShape(28.dp),
+                                    border = BorderStroke(1.dp, XrGlassBorderColor),
+                                    modifier = Modifier
+                                        .width(if (isWideSpatial) 340.dp else 200.dp)
+                                        .fillMaxHeight(),
+                                ) {
+                                    SourceInspectorSheetContent(
+                                        controller = controller,
+                                        route = activeRoute,
+                                        session = activeSession,
+                                        onDismiss = { controller.showSourceInspector = false },
+                                        fillFullHeight = true,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -536,6 +1001,7 @@ private fun SourceInspectorSheetContent(
     route: ShowcaseRoute,
     session: FyreTabSession?,
     onDismiss: () -> Unit,
+    fillFullHeight: Boolean = false,
 ) {
     val tabs = InspectorTab.entries
     val selectedTabIndex = tabs.indexOf(controller.inspectorTab).coerceAtLeast(0)
@@ -545,7 +1011,7 @@ private fun SourceInspectorSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .fillMaxHeight(0.82f)
+            .then(if (fillFullHeight) Modifier.fillMaxHeight().padding(top = 14.dp) else Modifier.fillMaxHeight(0.82f))
             .padding(horizontal = 16.dp),
     ) {
         Row(
@@ -553,16 +1019,20 @@ private fun SourceInspectorSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Source & Diagnostics Inspector",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "${route.title} (${route.path})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             IconButton(onClick = onDismiss) {
