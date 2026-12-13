@@ -10,16 +10,27 @@ import dev.fyre.bridge.FyreConsoleLevel
 import dev.fyre.bridge.FyreControlState
 import dev.fyre.bridge.FyreDialogRequest
 import dev.fyre.bridge.FyreDialogResponse
+import dev.fyre.bridge.FyreIMEPhase
 import dev.fyre.bridge.FyreInputEvent
+import dev.fyre.bridge.FyreKeyModifiers
 import dev.fyre.bridge.FyreNavigationEvent
 import dev.fyre.bridge.FyreNavigationFailure
 import dev.fyre.bridge.FyreNavigationKind
+import dev.fyre.bridge.FyreNodeID
 import dev.fyre.bridge.FyreNodeKind
 import dev.fyre.bridge.FyreTabID
 import dev.fyre.bridge.FyreViewportMetrics
 import dev.fyre.bridge.GeometrySnapshot
 import dev.fyre.bridge.RenderCommit
+import dev.fyre.bridge.RenderOp
+import dev.fyre.jetpack.BuildConfig
+import dev.fyre.jetpack.navigation.NavigationCoordinator
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
 
 /** Console log entry captured for a tab session. */
 data class FyreConsoleEntry(
@@ -41,7 +52,16 @@ class FyreTabSession(
     val geometry: GeometrySnapshot = GeometrySnapshot(),
     initialURL: String? = null,
 ) {
-    val store: FyreNodeStore = FyreNodeStore(geometry = geometry)
+    val store: FyreNodeStore = FyreNodeStore(
+        geometry = geometry,
+        onSequenceGap = { _, _ -> requestResync() },
+    )
+
+    val navigation: NavigationCoordinator = NavigationCoordinator().apply {
+        onUserPop = { steps -> goHistory(-steps) }
+        onUserDismissSheet = { goBack() }
+        onUserDismissFullScreenCover = { goBack() }
+    }
 
     var connectionState: FyreConnectionState by mutableStateOf(
         if (initialURL.isNullOrBlank()) FyreConnectionState.Launch else FyreConnectionState.Connecting,
@@ -69,8 +89,13 @@ class FyreTabSession(
     var headStyleURLs: List<String> by mutableStateOf(emptyList())
         private set
 
-    var activeDialog: FyreDialogRequest? by mutableStateOf(null)
+    /** FIFO queue of pending modal dialog requests (`alert`, `confirm`, `prompt`). */
+    var pendingDialogs: List<FyreDialogRequest> by mutableStateOf(emptyList())
         private set
+
+    /** Currently active dialog at the front of [pendingDialogs], or `null` when idle. */
+    val activeDialog: FyreDialogRequest?
+        get() = pendingDialogs.firstOrNull()
 
     var lastNavigationFailure: FyreNavigationFailure? by mutableStateOf(null)
         private set
@@ -81,10 +106,22 @@ class FyreTabSession(
     var consoleEntries: List<FyreConsoleEntry> by mutableStateOf(emptyList())
         private set
 
+    /** Active DevTools highlight node ID (used by `FyreNodeHighlightOverlay` in DEBUG builds). */
+    var highlightedNodeID: FyreNodeID? by mutableStateOf(null)
+        private set
+
+    /** Whether this tab session is currently visible in the foreground Activity lifecycle. */
+    var isVisible: Boolean by mutableStateOf(true)
+        private set
+
     private var historyEntriesCount = 0
     private var currentHistoryIndex = -1
     private var lastViewport: FyreViewportMetrics? = null
     private var lastCSSEnv: FyreCSSEnv? = null
+    private var lastReportedVisibility: Boolean? = null
+    private var preResetSnapshot: FyreNodeSnapshot? = null
+    private var preResetEntryKey: String? = null
+    private var layoutNotifyJob: Job? = null
 
     private val diagnosticsListener = FyreDiagnosticsListener { entry ->
         val updated = if (debugDiagnostics.size >= MAX_SESSION_DIAGNOSTICS) {
@@ -100,6 +137,8 @@ class FyreTabSession(
     }
 
     internal fun dispose() {
+        layoutNotifyJob?.cancel()
+        layoutNotifyJob = null
         FyreDiagnostics.removeListener(diagnosticsListener)
     }
 
@@ -113,7 +152,7 @@ class FyreTabSession(
     }
 
     // ============================================================
-    // Navigation & Lifecycle Actions
+    // Navigation, State Restoration & Lifecycle Actions
     // ============================================================
 
     fun navigate(url: String) {
@@ -147,6 +186,36 @@ class FyreTabSession(
         }
     }
 
+    /** Requests a full tree resynchronization from the host (e.g. after `FYRE-BRIDGE-001` sequence gap). */
+    fun requestResync() {
+        launchHostCall { engine.host.requestResync(tabID) }
+    }
+
+    /** Synchronizes foreground/background visibility to the engine host (`document.visibilityState`). */
+    fun setVisibility(visible: Boolean) {
+        isVisible = visible
+        if (lastReportedVisibility == visible) return
+        lastReportedVisibility = visible
+        launchHostCall { engine.host.setVisibility(tabID, visible) }
+    }
+
+    /** Sets the highlighted node ID for [FyreNodeHighlightOverlay] (DEBUG builds only). */
+    fun setHighlightedNode(nodeID: FyreNodeID?) {
+        if (!BuildConfig.DEBUG) return
+        highlightedNodeID = nodeID
+    }
+
+    /** Captures a bounded 64 KB restorable snapshot of this tab's URL, title, and scroll offsets. */
+    fun captureRestorableState(): FyreRestorableSessionState? =
+        FyreRestorableSessionState.capture(this)
+
+    /** Restores a previously captured [FyreRestorableSessionState] by navigating to its URL. */
+    fun restoreState(state: FyreRestorableSessionState) {
+        if (FyreRestorableSessionState.extractAndValidateScheme(state.currentURL) == null) return
+        state.title?.let { currentTitle = it }
+        navigate(state.currentURL)
+    }
+
     /**
      * Dismisses an uncommitted navigation failure cover when a live `<body>` is still intact
      * underneath, or traverses history backward when no body is rendered.
@@ -176,18 +245,34 @@ class FyreTabSession(
     }
 
     // ============================================================
-    // Input & Control Dispatch
+    // Input, Binding, Key, IME & Control Dispatch
     // ============================================================
 
     fun activate(node: FyreNode) {
-        if (node.isDisabled) return
+        if (node.isDisabled) {
+            FyreDiagnostics.eventDispatchDropped(
+                eventName = "activate",
+                reason = "target node <${node.tagName}> is disabled",
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+            return
+        }
         launchHostCall {
             engine.host.dispatchInput(tabID, FyreInputEvent.Activate(node.id))
         }
     }
 
     fun editControl(node: FyreNode, state: FyreControlState) {
-        if (node.isDisabled) return
+        if (node.isDisabled) {
+            FyreDiagnostics.eventDispatchDropped(
+                eventName = "editControl",
+                reason = "target node <${node.tagName}> is disabled",
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+            return
+        }
         node.recordOutboundEdit(state)
         launchHostCall {
             engine.host.dispatchInput(tabID, FyreInputEvent.EditControl(node.id, state))
@@ -195,11 +280,90 @@ class FyreTabSession(
     }
 
     fun dispatchCustomEvent(node: FyreNode, name: String, detailJSON: String? = null) {
+        val trimmedName = name.trim()
+        if (trimmedName.isEmpty()) {
+            FyreDiagnostics.eventDispatchDropped(
+                eventName = name,
+                reason = "custom event name must not be empty",
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+            return
+        }
+        if (detailJSON != null && !isValidJsonPayload(detailJSON)) {
+            FyreDiagnostics.invalidEventPayload(
+                eventName = trimmedName,
+                detail = "malformed JSON string",
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+            return
+        }
         launchHostCall {
             engine.host.dispatchInput(
                 tabID,
-                FyreInputEvent.CustomEvent(nodeID = node.id, name = name, detailJSON = detailJSON),
+                FyreInputEvent.CustomEvent(nodeID = node.id, name = trimmedName, detailJSON = detailJSON),
             )
+        }
+    }
+
+    /** Serializes [detail] to strict JSON (rejecting NaN/Infinity with `FYRE-EVT-001`) and dispatches. */
+    fun dispatchCustomEvent(node: FyreNode, name: String, detail: Map<String, Any?>) {
+        val serialized = serializeDetailMapStrictly(detail)
+        if (serialized == null) {
+            FyreDiagnostics.invalidEventPayload(
+                eventName = name,
+                detail = "detail map contains non-finite numbers or non-JSON values",
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+            return
+        }
+        dispatchCustomEvent(node = node, name = name, detailJSON = serialized)
+    }
+
+    fun dispatchKey(
+        node: FyreNode?,
+        key: String,
+        code: String = key,
+        isDown: Boolean = true,
+        modifiers: FyreKeyModifiers = FyreKeyModifiers.NONE,
+    ) {
+        if (node?.isDisabled == true) {
+            FyreDiagnostics.eventDispatchDropped(
+                eventName = "key",
+                reason = "target node <${node.tagName}> is disabled",
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+            return
+        }
+        launchHostCall {
+            engine.host.dispatchInput(
+                tabID,
+                FyreInputEvent.Key(
+                    nodeID = node?.id,
+                    key = key,
+                    code = code,
+                    isDown = isDown,
+                    modifiers = modifiers,
+                ),
+            )
+        }
+    }
+
+    fun dispatchIME(node: FyreNode, phase: FyreIMEPhase, text: String) {
+        if (node.isDisabled) {
+            FyreDiagnostics.eventDispatchDropped(
+                eventName = "ime",
+                reason = "target node <${node.tagName}> is disabled",
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+            return
+        }
+        launchHostCall {
+            engine.host.dispatchInput(tabID, FyreInputEvent.IME(nodeID = node.id, phase = phase, text = text))
         }
     }
 
@@ -222,6 +386,15 @@ class FyreTabSession(
         eventName: String = "change",
         detailJSON: String? = null,
     ) {
+        if (detailJSON != null && !isValidJsonPayload(detailJSON)) {
+            FyreDiagnostics.invalidEventPayload(
+                eventName = eventName,
+                detail = "malformed JSON string in attribute mutation",
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+            return
+        }
         if (value == null) node.removeAttribute(name) else node.setAttribute(name, value)
         launchHostCall {
             engine.host.dispatchInput(
@@ -237,9 +410,31 @@ class FyreTabSession(
         }
     }
 
+    /**
+     * Applies a `$binding` mutation locally on [node] and dispatches an atomic
+     * [FyreInputEvent.AttributeMutation] back to the host.
+     */
+    fun applyLocalBindingMutation(
+        node: FyreNode,
+        bindingName: String,
+        value: String?,
+        eventName: String = "change",
+        detailJSON: String? = null,
+    ) {
+        val cleanName = bindingName.trim().removePrefix("$")
+        if (cleanName.isEmpty()) return
+        dispatchAttributeMutation(
+            node = node,
+            name = cleanName,
+            value = value,
+            eventName = eventName,
+            detailJSON = detailJSON,
+        )
+    }
+
     fun respondToDialog(response: FyreDialogResponse) {
-        val pending = activeDialog ?: return
-        activeDialog = null
+        val pending = pendingDialogs.firstOrNull() ?: return
+        pendingDialogs = pendingDialogs.drop(1)
         launchHostCall { engine.host.respondToDialog(pending.id, response) }
     }
 
@@ -260,13 +455,38 @@ class FyreTabSession(
         launchHostCall { engine.host.notifyLayoutUpdated(tabID) }
     }
 
+    /** Coalesces rapid `onGloballyPositioned` geometry updates into a single batched layout notification. */
+    fun scheduleLayoutUpdatedNotification() {
+        if (layoutNotifyJob?.isActive == true) return
+        layoutNotifyJob = engine.scope.launch {
+            delay(LAYOUT_BATCH_DEBOUNCE_MS)
+            try {
+                engine.host.notifyLayoutUpdated(tabID)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     // ============================================================
     // Host Delegate Handlers (invoked on engine.mainDispatcher)
     // ============================================================
 
     internal fun onHostCommit(commit: RenderCommit) {
+        // Capture outgoing snapshot immediately before ResetDocument replaces the live tree.
+        if (commit.ops.any { it is RenderOp.ResetDocument } && navigation.maxSnapshots > 0) {
+            val currentRoot = store.rootNode
+            if (currentRoot != null) {
+                preResetSnapshot = currentRoot.frozenSnapshot()
+                preResetEntryKey = navigation.activeCommittedEntryKey ?: navigation.activeEntryKey
+            }
+        }
+
         val applied = store.apply(commit)
-        if (!applied) return
+        if (!applied) {
+            preResetSnapshot = null
+            preResetEntryKey = null
+            return
+        }
 
         val root = store.rootNode
         if (root != null) {
@@ -303,6 +523,21 @@ class FyreTabSession(
         event.title?.takeIf { it.isNotBlank() }?.let { currentTitle = it }
         lastNavigationFailure = null
 
+        val outgoingSnap = preResetSnapshot
+        val outgoingKey = preResetEntryKey
+        preResetSnapshot = null
+        preResetEntryKey = null
+
+        if (outgoingSnap != null) {
+            navigation.handleNavigationEvent(
+                event = event,
+                outgoingSnapshot = outgoingSnap,
+                outgoingEntryKey = outgoingKey,
+            )
+        } else {
+            navigation.handleNavigationEvent(event = event, currentRoot = store.rootNode)
+        }
+
         when (event.kind) {
             FyreNavigationKind.COMMITTED -> {
                 val targetIdx = event.entryIndex.coerceAtLeast(0)
@@ -337,7 +572,8 @@ class FyreTabSession(
     }
 
     internal fun onHostDialogRequest(request: FyreDialogRequest) {
-        activeDialog = request
+        if (pendingDialogs.any { it.id == request.id }) return
+        pendingDialogs = pendingDialogs + request
     }
 
     internal fun onHostConsole(level: FyreConsoleLevel, message: String) {
@@ -356,6 +592,13 @@ class FyreTabSession(
         } else {
             FyreConnectionState.Error(failure)
         }
+        FyreDiagnostics.emit(
+            severity = FyreDiagnosticSeverity.ERROR,
+            category = FyreDiagnosticCategory.NAVIGATION,
+            code = FyreDiagnosticCode.NAVIGATION_FAILURE,
+            message = "Navigation failed for '${failure.url}': ${failure.message}",
+            hint = "Verify the route is registered/reachable and returns valid VML.",
+        )
     }
 
     internal fun onHostConnectionStateChanged(state: FyreConnectionState) {
@@ -387,6 +630,57 @@ class FyreTabSession(
     companion object {
         private const val MAX_SESSION_DIAGNOSTICS = 128
         private const val MAX_CONSOLE_ENTRIES = 256
+        private const val LAYOUT_BATCH_DEBOUNCE_MS = 16L
         private val METADATA_TAGS = setOf("head", "link", "meta", "title", "script", "style", "FontFace")
+
+        internal fun isValidJsonPayload(raw: String): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return false
+            return try {
+                val tokener = JSONTokener(trimmed)
+                val first = tokener.nextValue()
+                if (first == null) return false
+                // Reject trailing garbage after the root JSON value.
+                while (tokener.more()) {
+                    val ch = tokener.next()
+                    if (ch != '\u0000' && !ch.isWhitespace()) return false
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        internal fun serializeDetailMapStrictly(map: Map<String, Any?>): String? {
+            fun convertValue(value: Any?): Any? = when (value) {
+                null -> JSONObject.NULL
+                is Boolean, is String, is Int, is Long, is Short, is Byte -> value
+                is Double -> if (value.isFinite()) value else return null
+                is Float -> if (value.isFinite()) value.toDouble() else return null
+                is Map<*, *> -> {
+                    val obj = JSONObject()
+                    for ((k, v) in value) {
+                        val key = k as? String ?: return null
+                        val converted = convertValue(v) ?: return null
+                        obj.put(key, converted)
+                    }
+                    obj
+                }
+
+                is Iterable<*> -> {
+                    val arr = JSONArray()
+                    for (item in value) {
+                        val converted = convertValue(item) ?: return null
+                        arr.put(converted)
+                    }
+                    arr
+                }
+
+                else -> return null
+            }
+
+            val root = convertValue(map) as? JSONObject ?: return null
+            return root.toString()
+        }
     }
 }

@@ -128,6 +128,7 @@ import dev.fyre.jetpack.core.FyreEngine
 import dev.fyre.jetpack.core.FyreImageLoadState
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.LocalFyreEngine
+import dev.fyre.jetpack.core.LocalFyreIsFrozenSnapshot
 import dev.fyre.jetpack.core.LocalFyreLifecycleContext
 import dev.fyre.jetpack.core.LocalFyreModifierParser
 import dev.fyre.jetpack.core.LocalFyreSession
@@ -182,12 +183,12 @@ object TextAndMediaViews {
             )
         }
 
-        registry.registerElement("Image") { node, modifier, _ ->
-            RenderRemoteImage(node = node, modifier = modifier)
+        registry.registerElement("Image") { node, modifier, resolvedStyle ->
+            RenderRemoteImage(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
         }
 
-        registry.registerElement("AsyncImage") { node, modifier, _ ->
-            RenderRemoteImage(node = node, modifier = modifier)
+        registry.registerElement("AsyncImage") { node, modifier, resolvedStyle ->
+            RenderRemoteImage(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
         }
 
         registry.registerElement("Rectangle") { node, modifier, resolvedStyle ->
@@ -232,6 +233,7 @@ object TextAndMediaViews {
     private fun RenderFontFace(node: FyreNode) {
         val engine = LocalFyreEngine.current
         val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
         val family = node.attributeValue("family")?.trim()
         val src = (node.attributeValue("src") ?: node.attributeValue("url"))?.trim()
         val weightRaw = node.attributeValue("weight")
@@ -239,7 +241,7 @@ object TextAndMediaViews {
         val displayRaw = node.attributeValue("display")
         val baseURL = session?.currentURL
 
-        LaunchedEffect(engine, family, src, weightRaw, styleRaw, displayRaw, baseURL) {
+        LaunchedEffect(engine, family, src, weightRaw, styleRaw, displayRaw, baseURL, isFrozen) {
             if (engine != null && !family.isNullOrEmpty() && !src.isNullOrEmpty()) {
                 val descriptor = FyreFontFaceDescriptor(
                     family = family,
@@ -248,7 +250,29 @@ object TextAndMediaViews {
                     style = FyreFontStyle.parse(styleRaw),
                     display = FyreFontDisplay.parse(displayRaw),
                 )
-                engine.fontRegistry.register(descriptor, baseURL)
+                val loaded = engine.fontRegistry.loadNow(descriptor, baseURL)
+                if (!isFrozen && session != null) {
+                    if (loaded) {
+                        session.dispatchCustomEvent(
+                            node = node,
+                            name = "load",
+                            detail = mapOf(
+                                "family" to family,
+                                "weight" to descriptor.weight.numericValue,
+                                "style" to descriptor.style.wireValue,
+                            ),
+                        )
+                    } else {
+                        session.dispatchCustomEvent(
+                            node = node,
+                            name = "error",
+                            detail = mapOf(
+                                "family" to family,
+                                "src" to src,
+                            ),
+                        )
+                    }
+                }
             }
         }
     }
@@ -939,15 +963,21 @@ object TextAndMediaViews {
     private val INLINE_NEWLINE_WHITESPACE_REGEX = Regex("[ \\t]*\\r?\\n[ \\t]*")
 
     @Composable
-    private fun RenderRemoteImage(node: FyreNode, modifier: Modifier) {
+    private fun RenderRemoteImage(
+        node: FyreNode,
+        modifier: Modifier,
+        resolvedStyle: FyreResolvedStyle,
+    ) {
         val engine = LocalFyreEngine.current
         val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
         val url = node.attributeValue("src")
             ?: node.attributeValue("url")
             ?: node.attributeValue("model")
         val contentDesc = node.attributeValue("contentDescription")
             ?: node.attributeValue("alt")
-        val contentScale = parseContentScale(node.attributeValue("contentScale"))
+        val contentScale = resolvedStyle.imageStyle.contentScale
+            ?: parseContentScale(node.attributeValue("contentScale"))
         val alpha = node.doubleAttribute("alpha")?.toFloat()?.coerceIn(0f, 1f) ?: 1f
 
         val loadingSlot = node.templateChild("loading")
@@ -978,11 +1008,29 @@ object TextAndMediaViews {
             )
         }
 
-        LaunchedEffect(url, engine, session?.currentURL) {
+        LaunchedEffect(url, engine, session?.currentURL, isFrozen) {
             if (engine == null) {
                 loadState = FyreImageLoadState.Failure("No FyreEngine available")
             } else if (loadState !is FyreImageLoadState.Success) {
-                loadState = engine.imageLoader.load(url, baseURL = session?.currentURL)
+                val next = engine.imageLoader.load(url, baseURL = session?.currentURL)
+                loadState = next
+                if (!isFrozen && session != null) {
+                    when (next) {
+                        is FyreImageLoadState.Success -> session.dispatchCustomEvent(
+                            node = node,
+                            name = "load",
+                            detail = mapOf("src" to url),
+                        )
+
+                        is FyreImageLoadState.Failure -> session.dispatchCustomEvent(
+                            node = node,
+                            name = "error",
+                            detail = mapOf("src" to url, "message" to next.message),
+                        )
+
+                        FyreImageLoadState.Loading -> Unit
+                    }
+                }
             }
         }
 
@@ -1030,18 +1078,21 @@ object TextAndMediaViews {
         resolvedStyle: FyreResolvedStyle,
         shape: Shape,
     ) {
-        val fillColor = resolvedStyle.containerColor
+        val shapeStyle = resolvedStyle.shapeStyle
+        val fillColor = shapeStyle.fillColor
+            ?: resolvedStyle.containerColor
             ?: resolvedStyle.textStyle.color
             ?: parseColorString(node.attributeValue("fill") ?: node.attributeValue("color"))
             ?: MaterialTheme.colorScheme.primary
-        val strokeColor = parseColorString(node.attributeValue("stroke"))
-        val strokeWidth = parseDpString(node.attributeValue("strokeWidth")) ?: 2.dp
+        val strokeColor = shapeStyle.strokeColor ?: parseColorString(node.attributeValue("stroke"))
+        val strokeWidth = shapeStyle.strokeWidth ?: parseDpString(node.attributeValue("strokeWidth")) ?: 2.dp
 
         var shapeMod = modifier.clip(shape)
         if (strokeColor != null) {
             shapeMod = shapeMod.border(strokeWidth, strokeColor, shape)
         }
         val onlyStroke = strokeColor != null &&
+            shapeStyle.fillColor == null &&
             node.attributeValue("fill") == null &&
             node.attributeValue("color") == null &&
             resolvedStyle.containerColor == null

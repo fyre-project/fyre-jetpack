@@ -48,12 +48,17 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
     private class DelegateState {
         val lock = ReentrantLock()
         var hostDelegate: FyreHostDelegate? = null
+        var shutDown: Boolean = false
+        var capabilityHook: ((String, String, ByteArray) -> ByteArray?)? = null
+        var nativeFunctionHook: ((FyreTabID, FyreNodeID, String, ByteArray) -> ByteArray?)? = null
     }
 
     private val delegateState = DelegateState()
     private val lock: ReentrantLock get() = delegateState.lock
     private val handleRef: AtomicLong
     private val cleanable: NativeResourceCleaner.CleanableRef
+    private val capabilityHookCallback: NativeCapabilityHookCallback
+    private val nativeFunctionHookCallback: NativeFunctionHookCallback
 
     private var customImageFetcher: FyreImageResourceFetcher? = null
     private var customFontFetcher: FyreFontResourceFetcher? = null
@@ -120,6 +125,20 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
             }
         }
 
+        capabilityHookCallback = NativeCapabilityHookCallback { capabilityId, method, payloadJson ->
+            val hook = shared.lock.withLock {
+                if (shared.shutDown) null else shared.capabilityHook
+            } ?: return@NativeCapabilityHookCallback null
+            hook(capabilityId, method, payloadJson)
+        }
+
+        nativeFunctionHookCallback = NativeFunctionHookCallback { tabId, nodeId, functionName, argumentJson ->
+            val hook = shared.lock.withLock {
+                if (shared.shutDown) null else shared.nativeFunctionHook
+            } ?: return@NativeFunctionHookCallback null
+            hook(tabId, nodeId, functionName, argumentJson)
+        }
+
         val h = NativeCraneMock.nativeHostCreate(
             NativeCraneMock.HOST_MODE_PROGRAMMATIC,
             FyreClientProfile.DIALECT,
@@ -181,46 +200,63 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
     override suspend fun start() {
         val h = currentHandle()
         if (h == 0L) return
-        lock.withLock {
+        val (hasCap, hasFn) = lock.withLock {
             shutDownLocal = false
+            delegateState.shutDown = false
             lifecycle.add(LifecycleEvent.HostStart)
+            (delegateState.capabilityHook != null) to (delegateState.nativeFunctionHook != null)
         }
         NativeCraneMock.nativeHostStart(h)
+        if (hasCap) {
+            NativeCraneMock.nativeHostSetCapabilityHook(h, capabilityHookCallback)
+        }
+        if (hasFn) {
+            NativeCraneMock.nativeHostSetNativeFunctionHook(h, nativeFunctionHookCallback)
+        }
     }
 
-    override suspend fun startDevTools(options: FyreDevToolsOptions): FyreDevToolsInfo? = lock.withLock {
-        if (shutDownLocal) throw ProgrammaticMockHostException.HostShutDown()
-        devToolsStarts.add(options)
-        lifecycle.add(LifecycleEvent.DevToolsStart(options))
-        stubDevToolsStartError?.let { throw it }
-        stubDevToolsInfo?.let { return@withLock it }
-        val effectivePort = if (options.port == 0) 9222 else options.port
-        val inspectorURL = "ws://${options.host}:$effectivePort/devtools/browser/mock"
-        val mcpURL = if (options.enableMCP) {
-            val effectiveMcpPort = if (options.mcpPort == 0) 9223 else options.mcpPort
-            "http://${options.host}:$effectiveMcpPort/mcp"
-        } else {
-            null
+    override suspend fun startDevTools(options: FyreDevToolsOptions): FyreDevToolsInfo? {
+        val h = currentHandle()
+        val stubInfo: FyreDevToolsInfo? = lock.withLock {
+            if (shutDownLocal) throw ProgrammaticMockHostException.HostShutDown()
+            devToolsStarts.add(options)
+            lifecycle.add(LifecycleEvent.DevToolsStart(options))
+            stubDevToolsStartError?.let { throw it }
+            stubDevToolsInfo
         }
-        FyreDevToolsInfo(
-            inspectorURL = inspectorURL,
-            frontendURL = "http://${options.host}:$effectivePort/json",
-            mcpURL = mcpURL,
-            port = effectivePort,
-        )
+        if (h == 0L) return stubInfo
+        val infoBytes = NativeCraneMock.nativeHostStartDevtools(h, CraneWireCodec.encodeDevToolsOptions(options))
+        if (stubInfo != null) return stubInfo
+        if (infoBytes == null || infoBytes.isEmpty()) return null
+        val (active, info) = CraneWireCodec.decodeDevToolsInfo(infoBytes)
+        return if (active) info else null
     }
 
     override suspend fun stopDevTools() {
+        val h = currentHandle()
         lock.withLock {
             devToolsStops += 1
             lifecycle.add(LifecycleEvent.DevToolsStop)
         }
+        if (h != 0L) {
+            NativeCraneMock.nativeHostStopDevtools(h)
+        }
+    }
+
+    override suspend fun queryDevToolsInfo(): FyreDevToolsInfo? {
+        val h = currentHandle()
+        if (h == 0L) return null
+        val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_DEVTOOLS_INFO, 0L) ?: return null
+        if (bytes.isEmpty()) return null
+        val (active, info) = CraneWireCodec.decodeDevToolsInfo(bytes)
+        return if (active) info else null
     }
 
     override suspend fun shutdown() {
         val h = currentHandle()
         lock.withLock {
             shutDownLocal = true
+            delegateState.shutDown = true
             lifecycle.add(LifecycleEvent.HostShutdown)
             initialURLs.clear()
             geometrySnapshots.clear()
@@ -326,13 +362,14 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
         lock.withLock {
             if (!shutDownLocal && tabID in geometrySnapshots) viewportByTab[tabID] = metrics
         }
+        val hz = if (metrics.refreshRateHz.isFinite() && metrics.refreshRateHz > 0.0) metrics.refreshRateHz else 60.0
         NativeCraneMock.nativeHostSetViewport(
             h,
             tabID,
             metrics.width,
             metrics.height,
             metrics.scale,
-            60.0,
+            hz,
         )
     }
 
@@ -383,6 +420,65 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
             CraneWireCodec.encodeDialectCapabilities(capabilities),
             probe,
         )
+    }
+
+    override suspend fun registerDialectManifest(manifest: FyreDialectManifest) {
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostRegisterDialectManifest(h, CraneWireCodec.encodeDialectManifest(manifest))
+    }
+
+    override suspend fun queryDialectManifest(): FyreDialectManifest? {
+        val h = currentHandle()
+        if (h == 0L) return null
+        val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_DIALECT_MANIFEST, 0L) ?: return null
+        if (bytes.isEmpty()) return null
+        return CraneWireCodec.decodeDialectManifest(bytes)
+    }
+
+    override fun setCapabilityHook(
+        hook: ((capabilityId: String, method: String, payloadJson: ByteArray) -> ByteArray?)?,
+    ) {
+        val h = currentHandle()
+        lock.withLock {
+            delegateState.capabilityHook = hook
+        }
+        if (h != 0L) {
+            NativeCraneMock.nativeHostSetCapabilityHook(h, if (hook != null) capabilityHookCallback else null)
+        }
+    }
+
+    override suspend fun invokeCapability(
+        capabilityId: String,
+        method: String,
+        payloadJson: ByteArray?,
+    ): ByteArray? {
+        val h = currentHandle()
+        if (h == 0L) return null
+        return NativeCraneMock.nativeHostInvokeCapability(h, capabilityId, method, payloadJson)
+    }
+
+    override fun setNativeFunctionHook(
+        hook: ((tabId: FyreTabID, nodeId: FyreNodeID, functionName: String, argumentJson: ByteArray) -> ByteArray?)?,
+    ) {
+        val h = currentHandle()
+        lock.withLock {
+            delegateState.nativeFunctionHook = hook
+        }
+        if (h != 0L) {
+            NativeCraneMock.nativeHostSetNativeFunctionHook(h, if (hook != null) nativeFunctionHookCallback else null)
+        }
+    }
+
+    override suspend fun invokeNativeFunction(
+        tabId: FyreTabID,
+        nodeId: FyreNodeID,
+        functionName: String,
+        argumentJson: ByteArray?,
+    ): ByteArray? {
+        val h = currentHandle()
+        if (h == 0L) return null
+        return NativeCraneMock.nativeHostInvokeNativeFunction(h, tabId, nodeId, functionName, argumentJson)
     }
 
     override suspend fun notifyMemoryPressure(level: FyreMemoryPressureLevel) {

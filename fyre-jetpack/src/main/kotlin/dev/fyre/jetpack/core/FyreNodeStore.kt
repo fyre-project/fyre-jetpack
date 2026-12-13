@@ -43,8 +43,10 @@ sealed class FyreScrollCommand {
  */
 class FyreNodeStore(
     val geometry: GeometrySnapshot? = null,
+    var onSequenceGap: ((expected: Long, actual: Long) -> Unit)? = null,
 ) {
-    private val nodesByID = HashMap<FyreNodeID, FyreNode>()
+    private var nodesByID = HashMap<FyreNodeID, FyreNode>()
+    private var paintOrderByID = HashMap<FyreNodeID, Int>()
     private val scrollRequestCounter = AtomicLong(0L)
 
     var rootNode: FyreNode? by mutableStateOf(null)
@@ -59,11 +61,24 @@ class FyreNodeStore(
     var pendingScrollCommands: Map<FyreNodeID, FyreScrollCommand> by mutableStateOf(emptyMap())
         private set
 
+    /** Pre-order DFS paint order computed iteratively on every tree structure mutation. */
+    val treePaintOrder: Map<FyreNodeID, Int>
+        get() = paintOrderByID
+
+    /** Returns the deterministic pre-order paint order for [nodeID], or `0` if unknown. */
+    fun paintOrder(nodeID: FyreNodeID): Int = paintOrderByID[nodeID] ?: 0
+
     /** Total number of live indexed nodes in this document tree. */
     val nodeCount: Int
         get() = nodesByID.size
 
     fun node(id: FyreNodeID): FyreNode? = nodesByID[id]
+
+    /** Looks up the first live node matching the given HTML/VML `id` attribute. */
+    fun nodeByExplicitID(explicitID: String): FyreNode? {
+        if (explicitID.isEmpty()) return null
+        return nodesByID.values.firstOrNull { it.explicitID == explicitID }
+    }
 
     /**
      * Applies [commit] atomically. Returns `true` if accepted and applied, or `false` if rejected
@@ -80,17 +95,57 @@ class FyreNodeStore(
             return false
         }
 
+        val previousSeq = lastSequence
+        val startsWithReset = commit.ops.firstOrNull() is RenderOp.ResetDocument
+
         // Pre-validate structural invariants (unique IDs across all ResetDocument / InsertSubtree ops)
         // before mutating live SnapshotState.
         if (!prevalidateCommit(commit)) {
             return false
         }
 
+        // Detect sequence gaps (e.g. dropped RenderCommit) and trigger FYRE-BRIDGE-001 + resync.
+        if (previousSeq > 0L && previousSeq != Long.MAX_VALUE && commit.sequence > previousSeq + 1L && !startsWithReset) {
+            val expected = previousSeq + 1L
+            FyreDiagnostics.emit(
+                severity = FyreDiagnosticSeverity.WARNING,
+                category = FyreDiagnosticCategory.BRIDGE,
+                code = FyreDiagnosticCode.BRIDGE_ERROR,
+                message = "Sequence gap detected: expected=$expected, received=${commit.sequence}; requesting resync.",
+                hint = "A RenderCommit was skipped; host resync will reconcile the tree.",
+            )
+            onSequenceGap?.invoke(expected, commit.sequence)
+        }
+
+        var structureChanged = false
         for (op in commit.ops) {
+            if (op is RenderOp.ResetDocument || op is RenderOp.InsertSubtree || op is RenderOp.RemoveNode) {
+                structureChanged = true
+            }
             applyOp(op, commit.styleTable)
+        }
+        if (structureChanged) {
+            recomputeTreePaintOrder()
         }
         lastSequence = commit.sequence
         return true
+    }
+
+    /** Reclaims excess HashMap bucket capacity after large subtree removals or memory pressure. */
+    fun shrinkIfNeeded() {
+        val currentSize = nodesByID.size
+        if (currentSize == 0) {
+            nodesByID = HashMap()
+            paintOrderByID = HashMap()
+            return
+        }
+        val compactedNodes = HashMap<FyreNodeID, FyreNode>(currentSize + 4)
+        compactedNodes.putAll(nodesByID)
+        nodesByID = compactedNodes
+
+        val compactedOrder = HashMap<FyreNodeID, Int>(currentSize + 4)
+        compactedOrder.putAll(paintOrderByID)
+        paintOrderByID = compactedOrder
     }
 
     /** Clears a consumed scroll command so the target container does not re-scroll on recomposition. */
@@ -105,11 +160,33 @@ class FyreNodeStore(
     /** Resets all state in the store and associated geometry snapshot. */
     fun clear() {
         nodesByID.clear()
+        paintOrderByID.clear()
         rootNode = null
         focusedNodeID = null
         pendingScrollCommands = emptyMap()
         lastSequence = 0L
         geometry?.reset()
+    }
+
+    private fun recomputeTreePaintOrder() {
+        val root = rootNode
+        if (root == null) {
+            paintOrderByID = HashMap()
+            return
+        }
+        val orderMap = HashMap<FyreNodeID, Int>(nodesByID.size + 4)
+        val stack = ArrayDeque<FyreNode>()
+        stack.addLast(root)
+        var order = 0
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            orderMap[cur.id] = order++
+            val kids = cur.children
+            for (i in kids.lastIndex downTo 0) {
+                stack.addLast(kids[i])
+            }
+        }
+        paintOrderByID = orderMap
     }
 
     private fun validateSequence(commit: RenderCommit): Boolean {

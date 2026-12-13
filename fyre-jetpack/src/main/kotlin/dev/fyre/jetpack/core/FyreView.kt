@@ -5,6 +5,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
+import android.provider.Settings
+import android.text.format.DateFormat
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,8 +34,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -51,11 +59,15 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.fyre.bridge.FyreCSSEnv
 import dev.fyre.bridge.FyreClientProfile
 import dev.fyre.bridge.FyreColorGamut
@@ -65,6 +77,7 @@ import dev.fyre.bridge.FyreContrastMode
 import dev.fyre.bridge.FyreDialogKind
 import dev.fyre.bridge.FyreDialogRequest
 import dev.fyre.bridge.FyreDialogResponse
+import dev.fyre.bridge.FyreHourCycle
 import dev.fyre.bridge.FyreInterfaceOrientation
 import dev.fyre.bridge.FyreLayoutDirection
 import dev.fyre.bridge.FyreLifecyclePresentation
@@ -72,28 +85,83 @@ import dev.fyre.bridge.FyreLifecycleTemplateKind
 import dev.fyre.bridge.FyreSizeClass
 import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.bridge.FyreViewportMetrics
+import dev.fyre.jetpack.BuildConfig
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
  * Top-level Jetpack Compose entry point rendering a live [FyreTabSession].
  *
- * Automatically synchronizes live Android configuration, density, layout direction, dark mode,
- * viewport size, and safe-area/IME insets to the engine; renders the live VML tree; overlays or
- * replaces with VML §5 4-Tier Lifecycle Templates; and presents native Material 3 dialogs for
- * `alert`, `confirm`, and `prompt` requests.
+ * Automatically synchronizes live Android configuration, density, refresh rate, contrast,
+ * reduced motion, reduced transparency, 12h/24h hour cycle, foldable posture, layout direction,
+ * dark mode, viewport size, safe-area/IME/text-scale CSS `env(...)`, Activity lifecycle
+ * (`ON_RESUME`/`ON_PAUSE`/`ON_STOP`), `ActivityResultContracts.OpenDocument` file picker requests,
+ * network reachability & offline auto-reload, navigation sheets/covers, VML §5 4-Tier Lifecycle
+ * Templates, FIFO Material 3 dialogs, and DEBUG-only diagnostics/highlight overlays.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FyreView(
     session: FyreTabSession,
     modifier: Modifier = Modifier,
+    reachability: FyreReachabilityMonitor? = null,
+    autoReloadOnReconnect: Boolean = true,
+    showOfflineBanner: Boolean = true,
+    showDebugOverlay: Boolean = BuildConfig.DEBUG,
 ) {
     val engine = session.engine
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
+    val hapticFeedback = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isDark = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    // Bind Compose HapticFeedback into the engine's built-in AndroidHapticsCapability.
+    DisposableEffect(engine, hapticFeedback) {
+        engine.builtInHaptics.attachComposeHapticFeedback(hapticFeedback)
+        onDispose {
+            engine.builtInHaptics.attachComposeHapticFeedback(null)
+        }
+    }
+
+    // Automatic Activity LifecycleEventObserver (ON_RESUME/ON_PAUSE/ON_STOP -> visibility + flushStorage).
+    DisposableEffect(lifecycleOwner, engine, session) {
+        val observer = engine.createLifecycleObserver(targetSession = session)
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Wire ActivityResultContracts.OpenDocument / OpenMultipleDocuments when an ActivityResultRegistryOwner exists.
+    if (LocalActivityResultRegistryOwner.current != null) {
+        FyreFilePickerLauncherBridge(engine = engine)
+    }
+
+    // Network reachability synchronization & autoReloadOnReconnect.
+    if (reachability != null) {
+        DisposableEffect(reachability) {
+            reachability.start()
+            onDispose {
+                // Caller owns explicit stop() if shared across tabs; keep monitoring active unless stopped.
+            }
+        }
+        val reachSnapshot = reachability.currentSnapshot
+        LaunchedEffect(engine, reachSnapshot) {
+            engine.setNetworkReachability(reachSnapshot.toBridgeState())
+        }
+        val reconnectRev = reachability.reconnectRevision
+        LaunchedEffect(session, reconnectRev, autoReloadOnReconnect) {
+            if (autoReloadOnReconnect && reconnectRev > 0L) {
+                val state = session.connectionState
+                if (state is FyreConnectionState.Disconnected || state is FyreConnectionState.Error) {
+                    session.retryLastNavigation()
+                }
+            }
+        }
+    }
 
     // Live RFC 9110 `Accept: text/jetpack+vml; ...` environment profile synchronization.
     val liveProfile = remember(context, configuration, density, layoutDirection, isDark) {
@@ -110,7 +178,9 @@ fun FyreView(
         engine.syncClientProfile(liveProfile)
     }
 
-    // Live safe-area & IME CSS `env(...)` synchronization.
+    val refreshRateHz = remember(context) { detectDisplayRefreshRateHz(context) }
+
+    // Live safe-area, IME & preferredTextScale CSS `env(...)` synchronization.
     val safeDrawing = WindowInsets.safeDrawing
     val ime = WindowInsets.ime
     val cssEnv = FyreCSSEnv(
@@ -119,6 +189,7 @@ fun FyreView(
         safeAreaLeading = safeDrawing.getLeft(density, layoutDirection) / density.density.toDouble(),
         safeAreaTrailing = safeDrawing.getRight(density, layoutDirection) / density.density.toDouble(),
         keyboardInsetBottom = ime.getBottom(density) / density.density.toDouble(),
+        preferredTextScale = density.fontScale.toDouble().coerceAtLeast(0.5),
     )
     LaunchedEffect(session, cssEnv) {
         session.setCSSEnv(cssEnv)
@@ -128,6 +199,7 @@ fun FyreView(
         LocalFyreEngine provides engine,
         LocalFyreSession provides session,
         LocalFyreModifierParser provides engine.modifierParser,
+        LocalFyreReducedMotion provides liveProfile.reducedMotion,
     ) {
         Box(
             modifier = modifier
@@ -139,14 +211,59 @@ fun FyreView(
                             width = sizePx.width / scale,
                             height = sizePx.height / scale,
                             scale = scale,
+                            refreshRateHz = refreshRateHz,
                         ),
                     )
                 },
         ) {
-            // 1. Live rendered document body (kept alive underneath overlay/replace covers!).
+            val activeNavSheet = session.navigation.activeSheet
+            val activeNavCover = session.navigation.activeFullScreenCover
+            val isPresentingNavModal = activeNavSheet != null || activeNavCover != null
             val rootNode = session.store.rootNode
-            if (rootNode != null) {
+
+            // 1. Live rendered document body (or frozen snapshot underneath an engine-driven modal).
+            if (isPresentingNavModal) {
+                val backgroundKey = session.navigation.path.lastOrNull()?.id ?: session.navigation.rootEntry?.id
+                val frozenSnap = backgroundKey?.let { session.navigation.snapshot(it) }
+                if (frozenSnap != null) {
+                    val frozenRoot = remember(frozenSnap) { frozenSnap.toFyreNode() }
+                    CompositionLocalProvider(LocalFyreIsFrozenSnapshot provides true) {
+                        NodeView(node = frozenRoot, modifier = Modifier.fillMaxSize())
+                    }
+                } else if (rootNode != null) {
+                    NodeView(node = rootNode, modifier = Modifier.fillMaxSize())
+                }
+            } else if (rootNode != null) {
                 NodeView(node = rootNode, modifier = Modifier.fillMaxSize())
+            }
+
+            // 1b. Engine-driven NavigationCoordinator Modal Sheet (`presentationHint = SHEET`)
+            if (activeNavSheet != null && rootNode != null) {
+                ModalBottomSheet(
+                    onDismissRequest = { session.navigation.handleUserDismissSheet() },
+                ) {
+                    NodeView(node = rootNode)
+                }
+            }
+
+            // 1c. Engine-driven NavigationCoordinator Full-Screen Cover (`presentationHint = FULL_SCREEN_COVER`)
+            if (activeNavCover != null && rootNode != null) {
+                Dialog(
+                    onDismissRequest = { session.navigation.handleUserDismissFullScreenCover() },
+                    properties = DialogProperties(
+                        dismissOnBackPress = true,
+                        dismissOnClickOutside = false,
+                        usePlatformDefaultWidth = false,
+                        decorFitsSystemWindows = false,
+                    ),
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.background,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        NodeView(node = rootNode, modifier = Modifier.fillMaxSize())
+                    }
+                }
             }
 
             // 2. VML §5 4-Tier Lifecycle Template Presentation.
@@ -160,13 +277,32 @@ fun FyreView(
                 )
             }
 
-            // 3. Native Material 3 Modal Dialogs (`alert`, `confirm`, `prompt`).
+            // 2b. Optional Offline Banner when ReachabilityMonitor reports offline over a rendered body.
+            if (reachability != null && showOfflineBanner && session.hasRenderedBody && !reachability.isConnected) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    FyreOfflineBannerView(
+                        reachability = reachability,
+                        onRetry = { session.retryLastNavigation() },
+                    )
+                }
+            }
+
+            // 3. FIFO Native Material 3 Modal Dialogs (`alert`, `confirm`, `prompt`).
             val activeDialog = session.activeDialog
             if (activeDialog != null) {
                 FyreModalDialog(
                     request = activeDialog,
                     onRespond = { session.respondToDialog(it) },
                 )
+            }
+
+            // 4. DEBUG-only Node Highlight & Diagnostics Overlays (stripped in Release builds).
+            if (BuildConfig.DEBUG && showDebugOverlay) {
+                FyreNodeHighlightOverlay(session = session)
+                FyreDiagnosticsOverlay(session = session)
             }
         }
     }
@@ -181,6 +317,10 @@ fun FyreView(
     url: String,
     engine: FyreEngine,
     modifier: Modifier = Modifier,
+    reachability: FyreReachabilityMonitor? = null,
+    autoReloadOnReconnect: Boolean = true,
+    showOfflineBanner: Boolean = true,
+    showDebugOverlay: Boolean = BuildConfig.DEBUG,
 ) {
     var activeSession by remember(engine) { mutableStateOf<FyreTabSession?>(null) }
     val coroutineScope = rememberCoroutineScope()
@@ -208,11 +348,68 @@ fun FyreView(
 
     val session = activeSession
     if (session != null) {
-        FyreView(session = session, modifier = modifier)
+        FyreView(
+            session = session,
+            modifier = modifier,
+            reachability = reachability,
+            autoReloadOnReconnect = autoReloadOnReconnect,
+            showOfflineBanner = showOfflineBanner,
+            showDebugOverlay = showDebugOverlay,
+        )
     } else {
+        // Cold-start `launch` lifecycle template fallback while session boots.
+        val launchTemplate = remember(engine, url) {
+            engine.lifecycleTemplates.resolve(FyreLifecycleTemplateKind.LAUNCH, originURL = url)
+        }
         Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                CircularProgressIndicator()
+                if (launchTemplate != null) {
+                    val launchNode = remember(launchTemplate) { FyreNode.fromSubtree(launchTemplate.subtree) }
+                    CompositionLocalProvider(
+                        LocalFyreEngine provides engine,
+                        LocalFyreModifierParser provides engine.modifierParser,
+                        LocalFyreLifecycleContext provides FyreLifecycleContext(isLifecycleTemplate = true),
+                    ) {
+                        NodeView(node = launchNode)
+                    }
+                } else {
+                    CircularProgressIndicator()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FyreFilePickerLauncherBridge(engine: FyreEngine) {
+    val coordinator = engine.filePickerCoordinator
+    val activeRequest = coordinator.activeRequest
+
+    val singleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val reqId = coordinator.activeRequest?.id ?: return@rememberLauncherForActivityResult
+        coordinator.completeRequest(reqId, uri?.let { listOf(it.toString()) } ?: emptyList())
+    }
+
+    val multiLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val reqId = coordinator.activeRequest?.id ?: return@rememberLauncherForActivityResult
+        coordinator.completeRequest(reqId, uris.map { it.toString() })
+    }
+
+    LaunchedEffect(activeRequest?.id) {
+        if (activeRequest != null) {
+            val mimeArray = activeRequest.mimeTypes.toTypedArray()
+            runCatching {
+                if (activeRequest.allowsMultipleSelection) {
+                    multiLauncher.launch(mimeArray)
+                } else {
+                    singleLauncher.launch(mimeArray)
+                }
+            }.onFailure {
+                coordinator.cancelRequest(activeRequest.id)
             }
         }
     }
@@ -281,6 +478,17 @@ private fun FyreLifecycleOverlayHost(
                 ) {
                     NodeView(node = templateNode)
                 }
+            }
+        } else if (!isFullScreenReplace && kind == FyreLifecycleTemplateKind.ERROR && failure != null) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                FyreNavigationErrorOverlay(
+                    failure = failure,
+                    onRetry = { session.retryLastNavigation() },
+                    onDismiss = { session.clearNavigationError() },
+                )
             }
         } else {
             // Tier 4 — Built-in Material 3 Client Fallback UI
@@ -546,6 +754,73 @@ private const val FEATURE_XR_IMMERSIVE = "android.software.xr.immersive"
 private const val FEATURE_XR_HAND_TRACKING = "android.hardware.xr.input.hand_tracking"
 private const val FEATURE_HINGE_ANGLE = "android.hardware.sensor.hinge_angle"
 
+/** Detected foldable display posture for Android foldable devices. */
+enum class FyreFoldablePosture(val wireValue: String) {
+    FLAT("flat"),
+    FOLDED("folded"),
+    UNFOLDED("unfolded"),
+}
+
+/** Infers foldable posture from screen dimensions on foldable hardware. */
+fun detectFoldablePosture(context: Context, configuration: Configuration): FyreFoldablePosture {
+    val isFoldable = detectAndroidTargetPlatform(context, configuration) == FyreTargetPlatform.FOLDABLE
+    if (!isFoldable) return FyreFoldablePosture.FLAT
+    return if (configuration.screenWidthDp >= 600 || configuration.smallestScreenWidthDp >= 600) {
+        FyreFoldablePosture.UNFOLDED
+    } else {
+        FyreFoldablePosture.FOLDED
+    }
+}
+
+/** Detects whether Android OS reduced motion (`ANIMATOR_DURATION_SCALE == 0f`) is enabled. */
+fun isAndroidReducedMotionEnabled(context: Context): Boolean = runCatching {
+    val scale = Settings.Global.getFloat(
+        context.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f,
+    )
+    scale == 0f
+}.getOrDefault(false)
+
+/** Detects whether Android OS high-contrast mode is enabled (`UiModeManager.contrast` or Secure setting). */
+fun isAndroidHighContrastEnabled(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val contrast = runCatching {
+            context.getSystemService(UiModeManager::class.java)?.contrast
+        }.getOrNull()
+        if (contrast != null && contrast >= 0.5f) return true
+    }
+    return runCatching {
+        Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) != 0
+    }.getOrDefault(false)
+}
+
+/** Detects whether Android OS reduced transparency / disabled window blurs is enabled. */
+fun isAndroidReducedTransparencyEnabled(context: Context): Boolean {
+    val blurDisabledSetting = runCatching {
+        Settings.Global.getInt(context.contentResolver, "disable_window_blurs", 0) != 0
+    }.getOrDefault(false)
+    if (blurDisabledSetting) return true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val blurEnabled = runCatching {
+            context.getSystemService(WindowManager::class.java)?.isCrossWindowBlurEnabled
+        }.getOrNull()
+        if (blurEnabled == false) return true
+    }
+    return false
+}
+
+/** Detects active display refresh rate in Hz (defaulting to 60.0 Hz when unavailable). */
+@Suppress("DEPRECATION")
+fun detectDisplayRefreshRateHz(context: Context): Double = runCatching {
+    val rate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        runCatching { context.display.refreshRate }.getOrNull()
+    } else {
+        null
+    } ?: context.getSystemService(WindowManager::class.java)?.defaultDisplay?.refreshRate
+    if (rate != null && rate.isFinite() && rate > 0f) rate.toDouble() else 60.0
+}.getOrDefault(60.0)
+
 /**
  * Detects the active Android device family ([FyreTargetPlatform]) from [UiModeManager],
  * [Configuration.uiMode], [PackageManager] system features, [Build] descriptors, and
@@ -616,7 +891,12 @@ fun buildLiveClientProfile(
         FyreInterfaceOrientation.PORTRAIT
     }
 
-    val hSize = if (configuration.screenWidthDp >= 600) FyreSizeClass.REGULAR else FyreSizeClass.COMPACT
+    val posture = detectFoldablePosture(context, configuration)
+    val hSize = if (configuration.screenWidthDp >= 600 || posture == FyreFoldablePosture.UNFOLDED) {
+        FyreSizeClass.REGULAR
+    } else {
+        FyreSizeClass.COMPACT
+    }
     val vSize = if (configuration.screenHeightDp >= 480) FyreSizeClass.REGULAR else FyreSizeClass.COMPACT
     val dir = if (layoutDirection == LayoutDirection.Rtl) FyreLayoutDirection.RTL else FyreLayoutDirection.LTR
     val gamut = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && configuration.isScreenWideColorGamut) {
@@ -628,6 +908,14 @@ fun buildLiveClientProfile(
         configuration.fontWeightAdjustment > 0
     } else {
         false
+    }
+    val highContrast = isAndroidHighContrastEnabled(context)
+    val reducedMotion = isAndroidReducedMotionEnabled(context)
+    val reducedTransparency = isAndroidReducedTransparencyEnabled(context)
+    val hourCycle = if (runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false)) {
+        FyreHourCycle.H23
+    } else {
+        FyreHourCycle.H12
     }
 
     val base = FyreClientProfile.currentSystemDefault(
@@ -641,9 +929,12 @@ fun buildLiveClientProfile(
         scale = densityScale.toDouble().coerceAtLeast(1.0),
         gamut = gamut,
         colorScheme = if (isDarkTheme) FyreColorScheme.DARK else FyreColorScheme.LIGHT,
-        contrast = FyreContrastMode.STANDARD,
+        contrast = if (highContrast) FyreContrastMode.INCREASED else FyreContrastMode.STANDARD,
+        reducedMotion = reducedMotion,
+        reducedTransparency = reducedTransparency,
         dynamicType = FyreClientProfile.dynamicTypeToken(fontScale),
         boldText = boldText,
         layoutDirection = dir,
+        hourCycle = hourCycle,
     )
 }

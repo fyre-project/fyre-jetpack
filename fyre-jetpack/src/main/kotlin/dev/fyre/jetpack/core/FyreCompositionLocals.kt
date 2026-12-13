@@ -74,3 +74,12 @@ val LocalFyreBoxScope = compositionLocalOf<BoxScope?> { null }
 val LocalFyreLifecycleContext = compositionLocalOf { FyreLifecycleContext.NONE }
 val LocalFyreResolvedStyle = compositionLocalOf { FyreResolvedStyle.EMPTY }
 val LocalFyreParentZOrder = compositionLocalOf { 0 }
+
+/** `true` when rendering a cached frozen [FyreNodeSnapshot] (suppresses interactive event dispatch). */
+val LocalFyreIsFrozenSnapshot = compositionLocalOf { false }
+
+/** `true` when OS reduced motion (`ANIMATOR_DURATION_SCALE == 0f`) or a test override is active. */
+val LocalFyreReducedMotion = compositionLocalOf { false }
+
+/** Optional submit callback wired by `.onSubmit(...)` modifier into child controls like `<TextField>`. */
+val LocalFyreOnSubmit = compositionLocalOf<(() -> Unit)?> { null }

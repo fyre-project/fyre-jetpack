@@ -343,20 +343,22 @@ data class FyreUserPreferences(
     val fontScale: Double = 1.0,
 )
 
-/** Logical viewport dimensions and density scale factor. */
+/** Logical viewport dimensions, density scale factor, and display refresh rate. */
 data class FyreViewportMetrics(
     val width: Double,
     val height: Double,
     val scale: Double = 1.0,
+    val refreshRateHz: Double = 60.0,
 )
 
-/** Safe-area and keyboard insets exposed as CSS `env(...)` variables. */
+/** Safe-area, keyboard insets, and preferred text scale exposed as CSS `env(...)` variables. */
 data class FyreCSSEnv(
     val safeAreaTop: Double = 0.0,
     val safeAreaBottom: Double = 0.0,
     val safeAreaLeading: Double = 0.0,
     val safeAreaTrailing: Double = 0.0,
     val keyboardInsetBottom: Double = 0.0,
+    val preferredTextScale: Double = 1.0,
 )
 
 /** System memory pressure notification level. */
@@ -535,4 +537,48 @@ class FyreDialectCapabilities(
     val supportedElements: Set<String> = emptySet(),
     val supportedModifiers: Set<String> = emptySet(),
     val supportsModifierSignature: ((String) -> Boolean)? = null,
+)
+
+// MARK: - Boot-Time Dialect Manifest (crane-mock v0.2.0 / Custom Elements v2)
+
+/** Wire schema tag identifying the [FyreControlState] payload expected by a custom VML element. */
+enum class FyreControlStateSchema(val wireValue: Int) {
+    NONE(0),
+    TEXT(1),
+    CHECKED(2),
+    SELECTION(3),
+    NUMERIC(4),
+    DATE(5),
+    MULTI_DATE(6),
+    COLOR(7);
+
+    companion object {
+        fun fromWireValue(raw: Int): FyreControlStateSchema =
+            entries.firstOrNull { it.wireValue == raw } ?: NONE
+    }
+}
+
+/** Declarative specification of a single VML element published in a [FyreDialectManifest]. */
+data class FyreElementDefinitionSpec(
+    val tagName: String,
+    val observedAttributes: List<String> = emptyList(),
+    val formAssociated: Boolean = false,
+    val controlStateSchema: FyreControlStateSchema = FyreControlStateSchema.NONE,
+    val defaultAriaRole: String = "",
+    val templateSlots: List<String> = emptyList(),
+    val contextSpecificModifiers: Boolean = false,
+    val jsProperties: List<String> = emptyList(),
+    val jsMethods: List<String> = emptyList(),
+    val dispatchedEvents: List<String> = emptyList(),
+)
+
+/** Boot-time dialect manifest published by a native Fyre client to Crane / `crane-mock`. */
+data class FyreDialectManifest(
+    val dialect: String = FyreClientProfile.DIALECT,
+    val contentType: String = FyreClientProfile.MEDIA_TYPE,
+    val vssMediaType: String = "text/jetpack+vss",
+    val elements: List<FyreElementDefinitionSpec> = emptyList(),
+    val modifiers: List<String> = emptyList(),
+    val nativeFunctions: List<String> = emptyList(),
+    val capabilityIds: List<String> = emptyList(),
 )

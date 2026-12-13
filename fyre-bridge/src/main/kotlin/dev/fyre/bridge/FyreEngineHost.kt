@@ -52,6 +52,9 @@ interface FyreNotificationCapability : FyreCapabilityProvider {
     suspend fun post(title: String, body: String)
 }
 
+/** Alias matching opt-in `:fyre-notifications` module naming. */
+typealias FyreNotificationsCapability = FyreNotificationCapability
+
 interface FyreHapticsCapability : FyreCapabilityProvider {
     suspend fun trigger(kind: String)
 }
@@ -145,6 +148,7 @@ interface FyreEngineHost {
 
     suspend fun startDevTools(options: FyreDevToolsOptions): FyreDevToolsInfo? = null
     suspend fun stopDevTools() {}
+    suspend fun queryDevToolsInfo(): FyreDevToolsInfo? = null
 
     suspend fun createTab(initialURL: String?, geometry: GeometrySnapshot): FyreTabID
     suspend fun closeTab(tabID: FyreTabID)
@@ -190,6 +194,37 @@ interface FyreEngineHost {
 
     /** Publishes the native renderer's dialect capability manifest for O(1) VSS `@supports(...)` evaluation. */
     suspend fun setDialectCapabilities(capabilities: FyreDialectCapabilities) {}
+
+    /** Registers the boot-time VML/VSS dialect manifest (elements, modifiers, native functions, capabilities). */
+    suspend fun registerDialectManifest(manifest: FyreDialectManifest) {}
+
+    /** Queries the active dialect manifest currently registered on the host. */
+    suspend fun queryDialectManifest(): FyreDialectManifest? = null
+
+    /** Attaches a native capability invocation hook triggered when the engine invokes a registered capability. */
+    fun setCapabilityHook(
+        hook: ((capabilityId: String, method: String, payloadJson: ByteArray) -> ByteArray?)?,
+    ) {}
+
+    /** Invokes a host capability through the engine hook bridge (useful for integration testing & JS emulation). */
+    suspend fun invokeCapability(
+        capabilityId: String,
+        method: String,
+        payloadJson: ByteArray? = null,
+    ): ByteArray? = null
+
+    /** Attaches a native element function invocation hook triggered when JS calls a native element method. */
+    fun setNativeFunctionHook(
+        hook: ((tabId: FyreTabID, nodeId: FyreNodeID, functionName: String, argumentJson: ByteArray) -> ByteArray?)?,
+    ) {}
+
+    /** Invokes a native element function through the engine hook bridge. */
+    suspend fun invokeNativeFunction(
+        tabId: FyreTabID,
+        nodeId: FyreNodeID,
+        functionName: String,
+        argumentJson: ByteArray? = null,
+    ): ByteArray? = null
 
     suspend fun notifyMemoryPressure(level: FyreMemoryPressureLevel)
     suspend fun flushStorage()

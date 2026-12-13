@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -82,6 +83,69 @@ import dev.fyre.jetpack.modifiers.ModifierValueResolvers.resolveTextDecoration
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.resolveTextOverflow
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.resolveVerticalAlignment
 
+/** Target element context for VSS 1.0 §11 modifier partitioning. */
+enum class FyreModifierTarget {
+    VIEW,
+    TEXT,
+    IMAGE,
+    SHAPE,
+}
+
+/** Image-specific overrides resolved from VSS / inline `Image` modifiers (VSS §11). */
+data class FyreImageStyleOverrides(
+    val contentScale: ContentScale? = null,
+    val resizable: Boolean = false,
+    val renderingMode: String? = null,
+) {
+    companion object {
+        val EMPTY = FyreImageStyleOverrides()
+    }
+}
+
+/** Shape-specific overrides resolved from VSS / inline `Shape` modifiers (VSS §11). */
+data class FyreShapeStyleOverrides(
+    val fillColor: Color? = null,
+    val strokeColor: Color? = null,
+    val strokeWidth: Dp? = null,
+) {
+    companion object {
+        val EMPTY = FyreShapeStyleOverrides()
+    }
+}
+
+/** Declarative event-dispatching modifier metadata wired by `NodeView`. */
+data class FyreEventModifierConfig(
+    val tapGestureCount: Int? = null,
+    val tapGestureEventName: String = "tap",
+    val tapGestureBindingName: String? = null,
+    val hasLongPressGesture: Boolean = false,
+    val longPressEventName: String = "longPress",
+    val appearEventName: String? = null,
+    val disappearEventName: String? = null,
+    val submitEventName: String? = null,
+    val refreshableEventName: String? = null,
+    val taskEventName: String? = null,
+    val taskId: String? = null,
+    val transitionKind: String? = null,
+    val transitionDurationMillis: Int = 250,
+    val boundVisibilityAttribute: String? = null,
+    val boundVisibilityValue: Boolean? = null,
+) {
+    val hasAny: Boolean
+        get() = tapGestureCount != null ||
+            hasLongPressGesture ||
+            appearEventName != null ||
+            disappearEventName != null ||
+            submitEventName != null ||
+            refreshableEventName != null ||
+            taskEventName != null ||
+            transitionKind != null
+
+    companion object {
+        val EMPTY = FyreEventModifierConfig()
+    }
+}
+
 /** Typography overrides resolved from VSS / inline style statements (`fontSize`, `fontWeight`, `color`, etc.). */
 data class FyreTextStyleOverrides(
     val fontSize: TextUnit? = null,
@@ -104,11 +168,14 @@ data class FyreTextStyleOverrides(
 
 /**
  * Combined resolved style output produced by evaluating Jetpack Compose `Modifier` calls AND
- * declarative element-property style statements (VSS 1.0 §15.3) on a node.
+ * declarative element-property style statements (VSS 1.0 §15.3 / §11) on a node.
  */
 data class FyreResolvedStyle(
     val modifier: Modifier = Modifier,
     val textStyle: FyreTextStyleOverrides = FyreTextStyleOverrides.EMPTY,
+    val imageStyle: FyreImageStyleOverrides = FyreImageStyleOverrides.EMPTY,
+    val shapeStyle: FyreShapeStyleOverrides = FyreShapeStyleOverrides.EMPTY,
+    val eventConfig: FyreEventModifierConfig = FyreEventModifierConfig.EMPTY,
     val containerColor: Color? = null,
     val contentColor: Color? = null,
     val tonalElevation: Dp? = null,
@@ -132,12 +199,16 @@ data class FyreModifierApplyContext(
     val columnScope: ColumnScope? = null,
     val boxScope: BoxScope? = null,
     val onActivate: (() -> Unit)? = null,
+    val onBindingMutation: ((attributeName: String, value: String?) -> Unit)? = null,
 )
 
 /** Mutable accumulator used by [FyreModifierHandler] implementations to build [FyreResolvedStyle]. */
 class FyreStyleBuilder(initialModifier: Modifier = Modifier) {
     var modifier: Modifier = initialModifier
     var textStyle: FyreTextStyleOverrides = FyreTextStyleOverrides.EMPTY
+    var imageStyle: FyreImageStyleOverrides = FyreImageStyleOverrides.EMPTY
+    var shapeStyle: FyreShapeStyleOverrides = FyreShapeStyleOverrides.EMPTY
+    var eventConfig: FyreEventModifierConfig = FyreEventModifierConfig.EMPTY
     var containerColor: Color? = null
     var contentColor: Color? = null
     var tonalElevation: Dp? = null
@@ -152,6 +223,9 @@ class FyreStyleBuilder(initialModifier: Modifier = Modifier) {
     fun build(): FyreResolvedStyle = FyreResolvedStyle(
         modifier = modifier,
         textStyle = textStyle,
+        imageStyle = imageStyle,
+        shapeStyle = shapeStyle,
+        eventConfig = eventConfig,
         containerColor = containerColor,
         contentColor = contentColor,
         tonalElevation = tonalElevation,
@@ -167,6 +241,9 @@ class FyreStyleBuilder(initialModifier: Modifier = Modifier) {
 
 /** Contract for a registered Jetpack Compose modifier handler in [dev.fyre.jetpack.registry.FyreElementRegistry]. */
 interface FyreModifierHandler {
+    /** Context target for VSS 1.0 §11 cross-statement partitioning (`VIEW` by default). */
+    val target: FyreModifierTarget get() = FyreModifierTarget.VIEW
+
     /**
      * Applies [call] to [builder]. Returns `true` if applied cleanly, or `false` if arguments were
      * invalid (in which case callers skip only this modifier).
@@ -178,15 +255,18 @@ interface FyreModifierHandler {
 }
 
 /**
- * Standard catalog of 65+ real Jetpack Compose & Material 3 modifiers plus VSS 1.0 §15.3
- * declarative typography and container styling helpers.
+ * Standard catalog of 80+ real Jetpack Compose & Material 3 modifiers plus VSS 1.0 §11 / §15.3
+ * declarative typography, image, shape, container, transition, and event-dispatching helpers.
  */
 object ComposeModifiers {
 
     private fun handler(
+        target: FyreModifierTarget = FyreModifierTarget.VIEW,
         validator: (ModifierCall) -> Boolean = { true },
         block: (ModifierCall, FyreStyleBuilder, FyreModifierApplyContext) -> Boolean,
     ): FyreModifierHandler = object : FyreModifierHandler {
+        override val target: FyreModifierTarget = target
+
         override fun apply(call: ModifierCall, builder: FyreStyleBuilder, context: FyreModifierApplyContext): Boolean =
             block(call, builder, context)
 
@@ -681,79 +761,233 @@ object ComposeModifiers {
         },
 
         // ============================================================
-        // TYPOGRAPHY & TEXT STYLE OVERRIDES (VSS 1.0 §15.3) (12)
+        // TYPOGRAPHY & TEXT STYLE OVERRIDES (VSS 1.0 §11 / §15.3) (12)
         // ============================================================
-        "fontSize" to handler { call, b, ctx ->
+        "fontSize" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val sp = findArg(call.arguments, "size", 0)?.let { resolveSp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected sp fontSize (e.g., 24.sp)", ctx)
             b.textStyle = b.textStyle.copy(fontSize = sp)
             true
         },
-        "fontWeight" to handler { call, b, ctx ->
+        "fontWeight" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val w = findArg(call.arguments, "weight", 0)?.let { resolveFontWeight(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected FontWeight (e.g., FontWeight.Bold)", ctx)
             b.textStyle = b.textStyle.copy(fontWeight = w)
             true
         },
-        "fontFamily" to handler { call, b, ctx ->
+        "fontFamily" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val fam = findArg(call.arguments, "family", 0)?.let { resolveString(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected fontFamily name string", ctx)
             b.textStyle = b.textStyle.copy(fontFamilyName = fam)
             true
         },
-        "fontStyle" to handler { call, b, ctx ->
+        "fontStyle" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val st = findArg(call.arguments, "style", 0)?.let { resolveFontStyle(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected FontStyle (Normal or Italic)", ctx)
             b.textStyle = b.textStyle.copy(fontStyle = st)
             true
         },
-        "color" to handler { call, b, ctx ->
+        "color" to handler(target = FyreModifierTarget.VIEW) { call, b, ctx ->
             val c = findArg(call.arguments, "color", 0)?.let { resolveColor(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected Color", ctx)
             b.textStyle = b.textStyle.copy(color = c)
             true
         },
-        "lineHeight" to handler { call, b, ctx ->
+        "lineHeight" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val sp = findArg(call.arguments, "lineHeight", 0)?.let { resolveSp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected sp lineHeight", ctx)
             b.textStyle = b.textStyle.copy(lineHeight = sp)
             true
         },
-        "letterSpacing" to handler { call, b, ctx ->
+        "letterSpacing" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val sp = findArg(call.arguments, "letterSpacing", 0)?.let { resolveSp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected sp letterSpacing", ctx)
             b.textStyle = b.textStyle.copy(letterSpacing = sp)
             true
         },
-        "textAlign" to handler { call, b, ctx ->
+        "textAlign" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val align = findArg(call.arguments, "textAlign", 0)?.let { resolveTextAlign(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected TextAlign", ctx)
             b.textStyle = b.textStyle.copy(textAlign = align)
             true
         },
-        "textDecoration" to handler { call, b, ctx ->
+        "textDecoration" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val dec = findArg(call.arguments, "textDecoration", 0)?.let { resolveTextDecoration(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected TextDecoration", ctx)
             b.textStyle = b.textStyle.copy(textDecoration = dec)
             true
         },
-        "maxLines" to handler { call, b, ctx ->
+        "maxLines" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val lines = findArg(call.arguments, "maxLines", 0)?.let { resolveInt(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected positive integer maxLines", ctx)
             if (lines <= 0) return@handler reportInvalidArgs(call, "maxLines must be > 0", ctx)
             b.textStyle = b.textStyle.copy(maxLines = lines)
             true
         },
-        "textOverflow" to handler { call, b, ctx ->
+        "textOverflow" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val ov = findArg(call.arguments, "overflow", 0)?.let { resolveTextOverflow(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected TextOverflow", ctx)
             b.textStyle = b.textStyle.copy(overflow = ov)
             true
         },
-        "softWrap" to handler { call, b, ctx ->
+        "softWrap" to handler(target = FyreModifierTarget.TEXT) { call, b, ctx ->
             val wrap = findArg(call.arguments, "softWrap", 0)?.let { resolveBoolean(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected boolean softWrap", ctx)
             b.textStyle = b.textStyle.copy(softWrap = wrap)
+            true
+        },
+
+        // ============================================================
+        // IMAGE-SPECIFIC MODIFIERS (VSS 1.0 §11) (3)
+        // ============================================================
+        "contentScale" to handler(target = FyreModifierTarget.IMAGE) { call, b, ctx ->
+            val raw = findArg(call.arguments, "scale", 0)?.let { expr ->
+                when (expr) {
+                    is ModifierExpr.MemberAccess -> expr.member
+                    else -> resolveString(expr, ctx.node)
+                }
+            } ?: return@handler reportInvalidArgs(call, "expected ContentScale (e.g., ContentScale.Crop)", ctx)
+            val parsed = when (raw.trim().removePrefix("ContentScale.").lowercase()) {
+                "crop" -> ContentScale.Crop
+                "fit" -> ContentScale.Fit
+                "fillbounds" -> ContentScale.FillBounds
+                "fillwidth" -> ContentScale.FillWidth
+                "fillheight" -> ContentScale.FillHeight
+                "inside" -> ContentScale.Inside
+                "none" -> ContentScale.None
+                else -> return@handler reportInvalidArgs(call, "unknown ContentScale '$raw'", ctx)
+            }
+            b.imageStyle = b.imageStyle.copy(contentScale = parsed)
+            true
+        },
+        "resizable" to handler(target = FyreModifierTarget.IMAGE) { _, b, _ ->
+            b.imageStyle = b.imageStyle.copy(resizable = true)
+            true
+        },
+        "renderingMode" to handler(target = FyreModifierTarget.IMAGE) { call, b, ctx ->
+            val mode = findArg(call.arguments, "mode", 0)?.let { expr ->
+                when (expr) {
+                    is ModifierExpr.MemberAccess -> expr.member
+                    else -> resolveString(expr, ctx.node)
+                }
+            } ?: return@handler reportInvalidArgs(call, "expected renderingMode ('template' or 'original')", ctx)
+            b.imageStyle = b.imageStyle.copy(renderingMode = mode.lowercase())
+            true
+        },
+
+        // ============================================================
+        // SHAPE-SPECIFIC MODIFIERS (VSS 1.0 §11) (3)
+        // ============================================================
+        "fill" to handler(target = FyreModifierTarget.SHAPE) { call, b, ctx ->
+            val c = findArg(call.arguments, "color", 0)?.let { resolveColor(it, ctx.node) }
+                ?: return@handler reportInvalidArgs(call, "expected Color for Shape.fill", ctx)
+            b.shapeStyle = b.shapeStyle.copy(fillColor = c)
+            true
+        },
+        "stroke" to handler(target = FyreModifierTarget.SHAPE) { call, b, ctx ->
+            val first = call.arguments.getOrNull(0)?.value
+            val second = call.arguments.getOrNull(1)?.value
+            val colorArg = findArg(call.arguments, "color")
+                ?: first?.takeIf { resolveColor(it, ctx.node) != null }
+                ?: second?.takeIf { resolveColor(it, ctx.node) != null }
+            val widthArg = findArg(call.arguments, "lineWidth")
+                ?: findArg(call.arguments, "width")
+                ?: first?.takeIf { it != colorArg && resolveDp(it, ctx.node) != null }
+                ?: second?.takeIf { it != colorArg && resolveDp(it, ctx.node) != null }
+            val color = colorArg?.let { resolveColor(it, ctx.node) }
+                ?: return@handler reportInvalidArgs(call, "expected Color for Shape.stroke", ctx)
+            val width = widthArg?.let { resolveDp(it, ctx.node) } ?: 1.dp
+            b.shapeStyle = b.shapeStyle.copy(strokeColor = color, strokeWidth = width)
+            true
+        },
+        "strokeBorder" to handler(target = FyreModifierTarget.SHAPE) { call, b, ctx ->
+            val colorArg = findArg(call.arguments, "color", 0)
+            val widthArg = findArg(call.arguments, "lineWidth", 1) ?: findArg(call.arguments, "width", 1)
+            val color = colorArg?.let { resolveColor(it, ctx.node) }
+                ?: return@handler reportInvalidArgs(call, "expected Color for Shape.strokeBorder", ctx)
+            val width = widthArg?.let { resolveDp(it, ctx.node) } ?: 1.dp
+            b.shapeStyle = b.shapeStyle.copy(strokeColor = color, strokeWidth = width)
+            true
+        },
+
+        // ============================================================
+        // EVENT-DISPATCHING, TRANSITION & BINDING MODIFIERS (9)
+        // ============================================================
+        "onTapGesture" to handler { call, b, ctx ->
+            val count = findArg(call.arguments, "count", 0)?.let { resolveInt(it, ctx.node) } ?: 1
+            if (count <= 0) return@handler reportInvalidArgs(call, "tap count must be >= 1", ctx)
+            val eventName = findArg(call.arguments, "event")?.let { resolveString(it, ctx.node) }
+                ?: if (count >= 2) "doubleTap" else "tap"
+            val bindingArg = findArg(call.arguments, "toggle") ?: call.arguments.firstOrNull {
+                it.value is ModifierExpr.BindingRef
+            }?.value
+            b.eventConfig = b.eventConfig.copy(
+                tapGestureCount = count,
+                tapGestureEventName = eventName,
+                tapGestureBindingName = ModifierValueResolvers.extractBindingName(bindingArg),
+            )
+            true
+        },
+        "onLongPressGesture" to handler { call, b, ctx ->
+            val eventName = findArg(call.arguments, "event")?.let { resolveString(it, ctx.node) } ?: "longPress"
+            b.eventConfig = b.eventConfig.copy(
+                hasLongPressGesture = true,
+                longPressEventName = eventName,
+            )
+            true
+        },
+        "onAppear" to handler { call, b, ctx ->
+            val eventName = findArg(call.arguments, "event", 0)?.let { resolveString(it, ctx.node) } ?: "appear"
+            b.eventConfig = b.eventConfig.copy(appearEventName = eventName)
+            true
+        },
+        "onDisappear" to handler { call, b, ctx ->
+            val eventName = findArg(call.arguments, "event", 0)?.let { resolveString(it, ctx.node) } ?: "disappear"
+            b.eventConfig = b.eventConfig.copy(disappearEventName = eventName)
+            true
+        },
+        "onSubmit" to handler { call, b, ctx ->
+            val eventName = findArg(call.arguments, "event", 0)?.let { resolveString(it, ctx.node) } ?: "submit"
+            b.eventConfig = b.eventConfig.copy(submitEventName = eventName)
+            true
+        },
+        "refreshable" to handler { call, b, ctx ->
+            val eventName = findArg(call.arguments, "event", 0)?.let { resolveString(it, ctx.node) } ?: "refresh"
+            b.eventConfig = b.eventConfig.copy(refreshableEventName = eventName)
+            true
+        },
+        "task" to handler { call, b, ctx ->
+            val taskId = findArg(call.arguments, "id", 0)?.let { resolveString(it, ctx.node) }
+            val eventName = findArg(call.arguments, "event")?.let { resolveString(it, ctx.node) } ?: "task"
+            b.eventConfig = b.eventConfig.copy(taskEventName = eventName, taskId = taskId)
+            true
+        },
+        "transition" to handler { call, b, ctx ->
+            val specArg = findArg(call.arguments, "spec", 0)
+                ?: return@handler reportInvalidArgs(call, "expected transition name (fade, scale, slide, identity)", ctx)
+            val specName = when (specArg) {
+                is ModifierExpr.MemberAccess -> specArg.member
+                is ModifierExpr.FunctionCall -> specArg.name
+                else -> resolveString(specArg, ctx.node)
+            }?.trim()?.lowercase()
+                ?: return@handler reportInvalidArgs(call, "invalid transition specification", ctx)
+            val durationMs = findArg(call.arguments, "durationMillis", 1)?.let { resolveInt(it, ctx.node) }
+                ?.coerceIn(0, 5_000) ?: 250
+            b.eventConfig = b.eventConfig.copy(
+                transitionKind = specName,
+                transitionDurationMillis = durationMs,
+            )
+            true
+        },
+        "isPresented" to handler { call, b, ctx ->
+            val arg = findArg(call.arguments, "value", 0)
+                ?: return@handler reportInvalidArgs(call, "expected boolean or \$binding for isPresented", ctx)
+            val bindingName = ModifierValueResolvers.extractBindingName(arg)
+            val resolvedBool = resolveBoolean(arg, ctx.node) ?: false
+            b.eventConfig = b.eventConfig.copy(
+                boundVisibilityAttribute = bindingName,
+                boundVisibilityValue = resolvedBool,
+            )
             true
         },
 

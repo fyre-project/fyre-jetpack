@@ -1,5 +1,7 @@
 package dev.fyre.showcase
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,10 +30,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +50,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
@@ -59,8 +65,11 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -788,6 +797,8 @@ private fun ShowcaseDrawerContent(
     selectedRoute: ShowcaseRoute,
     onSelectRoute: (ShowcaseRoute) -> Unit,
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+
     Column(
         modifier = Modifier
             .fillMaxHeight()
@@ -809,11 +820,35 @@ private fun ShowcaseDrawerContent(
             )
         }
 
-        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Filter screens...") },
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search routes") },
+            trailingIcon = if (searchQuery.isNotEmpty()) {
+                {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                    }
+                }
+            } else {
+                null
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+
+        Spacer(Modifier.height(4.dp))
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
         Spacer(Modifier.height(6.dp))
 
+        var anyMatched = false
         for (section in ShowcaseSection.entries) {
+            val matchedRoutes = FyreSyntaxHighlighter.filterRoutes(section.routes, searchQuery)
+            if (matchedRoutes.isEmpty()) continue
+            anyMatched = true
             Text(
                 text = section.title.uppercase(Locale.US),
                 style = MaterialTheme.typography.labelSmall,
@@ -821,7 +856,7 @@ private fun ShowcaseDrawerContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
-            for (route in section.routes) {
+            for (route in matchedRoutes) {
                 NavigationDrawerItem(
                     label = {
                         Text(
@@ -842,6 +877,14 @@ private fun ShowcaseDrawerContent(
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
                 )
             }
+        }
+        if (!anyMatched) {
+            Text(
+                text = "No matching showcase screens",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
         }
 
         Spacer(Modifier.height(12.dp))
@@ -1028,9 +1071,19 @@ private fun SourceInspectorSheetContent(
     onDismiss: () -> Unit,
     fillFullHeight: Boolean = false,
 ) {
+    val context = LocalContext.current
+    val darkTheme = isSystemInDarkTheme()
     val tabs = InspectorTab.entries
     val selectedTabIndex = tabs.indexOf(controller.inspectorTab).coerceAtLeast(0)
     val sourceText = controller.inspectorSource(tab = controller.inspectorTab, route = route)
+    val highlightedSource = remember(sourceText, controller.inspectorTab, darkTheme) {
+        when (controller.inspectorTab) {
+            InspectorTab.VML -> FyreSyntaxHighlighter.highlightVML(sourceText, darkTheme = darkTheme)
+            InspectorTab.JETPACK_VSS, InspectorTab.TOKENS_VSS ->
+                FyreSyntaxHighlighter.highlightVSS(sourceText, darkTheme = darkTheme)
+        }
+    }
+    var copiedFeedback by remember(sourceText, controller.inspectorTab) { mutableStateOf(false) }
     val diagnostics = session?.debugDiagnostics.orEmpty()
 
     Column(
@@ -1058,6 +1111,22 @@ private fun SourceInspectorSheetContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = {
+                    val copied = runCatching {
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText(controller.inspectorTab.label, sourceText))
+                        cm != null
+                    }.getOrDefault(false)
+                    copiedFeedback = copied
+                },
+            ) {
+                Icon(
+                    imageVector = if (copiedFeedback) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                    contentDescription = if (copiedFeedback) "Copied" else "Copy source",
+                    tint = if (copiedFeedback) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 )
             }
             IconButton(onClick = onDismiss) {
@@ -1121,7 +1190,7 @@ private fun SourceInspectorSheetContent(
                     .padding(12.dp),
             ) {
                 Text(
-                    text = sourceText,
+                    text = highlightedSource,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                 )

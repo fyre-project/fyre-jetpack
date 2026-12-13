@@ -11,6 +11,7 @@ import dev.fyre.bridge.FyreNodeKind
 import dev.fyre.bridge.FyreSubtreeNode
 import dev.fyre.bridge.LocalVMLParser
 import dev.fyre.bridge.LocalVMLSerializer
+import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
@@ -211,10 +212,15 @@ object FyreHeadExtractor {
 class FyreLifecycleTemplateStore(
     private val cacheDirectory: File? = null,
     private val maxBytesPerOrigin: Int = DEFAULT_MAX_BYTES_PER_ORIGIN,
+    val maxCachedOrigins: Int = DEFAULT_MAX_CACHED_ORIGINS,
 ) {
     private val lock = Any()
     private val liveByOrigin = HashMap<String, MutableMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>>()
-    private val diskCacheLoaded = HashMap<String, MutableMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>>()
+    private val diskCacheLoaded = LinkedHashMap<String, MutableMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>>(
+        maxCachedOrigins.coerceAtLeast(4),
+        0.75f,
+        true,
+    )
     private val bundledTemplates = HashMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>()
 
     /** Extracts a canonical normalized origin (`scheme://host[:port]`) for cache scoping. */
@@ -333,16 +339,35 @@ class FyreLifecycleTemplateStore(
         val loaded = LinkedHashMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>()
         diskCacheLoaded[origin] = loaded
 
-        val file = diskCacheFile(origin) ?: return loaded
-        if (!file.isFile || file.length() <= 0L || file.length() > maxBytesPerOrigin) {
+        val jsonFile = diskCacheJsonFile(origin)
+        if (jsonFile != null && jsonFile.isFile && jsonFile.length() > 0L && jsonFile.length() <= maxBytesPerOrigin) {
+            val rawJson = runCatching { jsonFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (rawJson != null) {
+                val parsedEnvelope = parseJsonEnvelope(rawJson)
+                if (parsedEnvelope != null) {
+                    try {
+                        jsonFile.setLastModified(System.currentTimeMillis())
+                    } catch (_: Throwable) {
+                    }
+                    loaded.putAll(parsedEnvelope)
+                    enforceOriginMemoryCapLocked()
+                    return loaded
+                }
+            }
+        }
+
+        // Legacy `.vml` fallback for pre-envelope caches
+        val legacyFile = diskCacheLegacyFile(origin) ?: return loaded
+        if (!legacyFile.isFile || legacyFile.length() <= 0L || legacyFile.length() > maxBytesPerOrigin) {
             return loaded
         }
-        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return loaded
+        val raw = runCatching { legacyFile.readText(Charsets.UTF_8) }.getOrNull() ?: return loaded
         val parsed = runCatching { LocalVMLParser.parse(raw) }.getOrNull() ?: return loaded
         val extracted = FyreHeadExtractor.extractHead(parsed.root)
         for ((kind, template) in extracted.lifecycleTemplates) {
             loaded[kind] = template.copy(tier = FyreLifecycleTemplateTier.DISK_CACHE)
         }
+        enforceOriginMemoryCapLocked()
         return loaded
     }
 
@@ -351,9 +376,9 @@ class FyreLifecycleTemplateStore(
         templates: Map<FyreLifecycleTemplateKind, FyreLifecycleTemplate>,
     ) {
         val dir = cacheDirectory ?: return
-        val file = diskCacheFile(origin) ?: return
-        val xml = serializeLifecycleDocument(templates)
-        val bytes = xml.toByteArray(Charsets.UTF_8)
+        val file = diskCacheJsonFile(origin) ?: return
+        val json = serializeJsonEnvelope(origin, templates)
+        val bytes = json.toByteArray(Charsets.UTF_8)
         if (bytes.size > maxBytesPerOrigin) {
             FyreDiagnostics.emit(
                 severity = FyreDiagnosticSeverity.WARNING,
@@ -371,28 +396,93 @@ class FyreLifecycleTemplateStore(
                 file.writeBytes(bytes)
                 tmp.delete()
             }
+            enforceOriginMemoryCapLocked()
+            pruneDiskOriginsLocked(dir)
         } catch (_: Throwable) {
         }
     }
 
-    private fun serializeLifecycleDocument(
+    private fun enforceOriginMemoryCapLocked() {
+        val cap = maxCachedOrigins.coerceAtLeast(1)
+        while (diskCacheLoaded.size > cap) {
+            val eldest = diskCacheLoaded.keys.firstOrNull() ?: break
+            diskCacheLoaded.remove(eldest)
+        }
+    }
+
+    private fun pruneDiskOriginsLocked(dir: File) {
+        val cap = maxCachedOrigins.coerceAtLeast(1)
+        val files = dir.listFiles()?.filter {
+            it.isFile && it.name.startsWith("lifecycle-") && (it.name.endsWith(".json") || it.name.endsWith(".vml"))
+        } ?: return
+        if (files.size <= cap) return
+        val sorted = files.sortedBy { it.lastModified() }
+        val excess = sorted.size - cap
+        for (i in 0 until excess) {
+            try {
+                sorted[i].delete()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun serializeJsonEnvelope(
+        origin: String,
         templates: Map<FyreLifecycleTemplateKind, FyreLifecycleTemplate>,
     ): String {
-        val sb = StringBuilder()
-        sb.append("<vml><head>")
+        val templatesObj = JSONObject()
         for (kind in FyreLifecycleTemplateKind.entries) {
             val tmpl = templates[kind] ?: continue
             val attrs = LinkedHashMap(tmpl.subtree.attributes)
             attrs["template"] = kind.wireValue
             attrs["presentation"] = tmpl.presentation.wireValue
             val tagged = tmpl.subtree.copy(attributes = attrs)
-            sb.append(LocalVMLSerializer.serialize(tagged))
+            val vmlDoc = "<vml><head>${LocalVMLSerializer.serialize(tagged)}</head></vml>"
+            templatesObj.put(
+                kind.wireValue,
+                JSONObject().apply {
+                    put("presentation", tmpl.presentation.wireValue)
+                    put("vml", vmlDoc)
+                },
+            )
         }
-        sb.append("</head></vml>")
-        return sb.toString()
+        return JSONObject().apply {
+            put("schemaVersion", DISK_CACHE_SCHEMA_VERSION)
+            put("origin", origin)
+            put("updatedAtMs", System.currentTimeMillis())
+            put("templates", templatesObj)
+        }.toString()
     }
 
-    private fun diskCacheFile(origin: String): File? {
+    private fun parseJsonEnvelope(rawJson: String): Map<FyreLifecycleTemplateKind, FyreLifecycleTemplate>? {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val version = obj.optInt("schemaVersion", -1)
+        if (version != DISK_CACHE_SCHEMA_VERSION) return null
+        val templatesObj = obj.optJSONObject("templates") ?: return null
+        val result = LinkedHashMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>()
+        for (kind in FyreLifecycleTemplateKind.entries) {
+            val entry = templatesObj.optJSONObject(kind.wireValue) ?: continue
+            val vml = entry.optString("vml", "").takeIf { it.isNotEmpty() } ?: continue
+            val presentation = FyreLifecyclePresentation.fromWireValue(entry.optString("presentation", "automatic"))
+            val parsed = runCatching { LocalVMLParser.parse(vml) }.getOrNull() ?: continue
+            val extracted = FyreHeadExtractor.extractHead(parsed.root)
+            val tmpl = extracted.lifecycleTemplates[kind] ?: continue
+            result[kind] = tmpl.copy(
+                presentation = presentation,
+                tier = FyreLifecycleTemplateTier.DISK_CACHE,
+            )
+        }
+        return result
+    }
+
+    private fun diskCacheJsonFile(origin: String): File? {
+        val dir = cacheDirectory ?: return null
+        val digest = MessageDigest.getInstance("SHA-256").digest(origin.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { String.format("%02x", it) }
+        return File(dir, "lifecycle-$hex.json")
+    }
+
+    private fun diskCacheLegacyFile(origin: String): File? {
         val dir = cacheDirectory ?: return null
         val digest = MessageDigest.getInstance("SHA-256").digest(origin.toByteArray(Charsets.UTF_8))
         val hex = digest.joinToString("") { String.format("%02x", it) }
@@ -400,7 +490,9 @@ class FyreLifecycleTemplateStore(
     }
 
     companion object {
+        const val DISK_CACHE_SCHEMA_VERSION: Int = 1
         const val DEFAULT_MAX_BYTES_PER_ORIGIN: Int = 128 * 1024
+        const val DEFAULT_MAX_CACHED_ORIGINS: Int = 32
         private const val DEFAULT_LOCAL_ORIGIN = "fyre://local"
 
         fun forContext(context: Context): FyreLifecycleTemplateStore = FyreLifecycleTemplateStore(

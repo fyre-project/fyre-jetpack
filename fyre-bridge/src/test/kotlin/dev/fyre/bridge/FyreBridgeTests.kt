@@ -572,4 +572,119 @@ class FyreBridgeTests {
             // Expected.
         }
     }
+
+    // MARK: - 6. crane-mock v0.2.0: DialectManifest, Capability & Native Function Hooks, DevTools
+
+    @Test
+    fun craneMockV020DialectManifestHooksAndDevToolsRoundTripOnBothHosts() = runTest {
+        val manifest = FyreDialectManifest(
+            dialect = "jetpack",
+            contentType = "text/jetpack+vml",
+            vssMediaType = "text/jetpack+vss",
+            elements = listOf(
+                FyreElementDefinitionSpec(
+                    tagName = "TextField",
+                    observedAttributes = listOf("value", "label", "placeholder", "disabled"),
+                    formAssociated = true,
+                    controlStateSchema = FyreControlStateSchema.TEXT,
+                    defaultAriaRole = "textbox",
+                    templateSlots = listOf("label", "placeholder", "leadingIcon", "trailingIcon"),
+                    contextSpecificModifiers = true,
+                    jsProperties = listOf("value", "selectionStart", "selectionEnd"),
+                    jsMethods = listOf("focus", "select"),
+                    dispatchedEvents = listOf("input", "change", "submit"),
+                ),
+                FyreElementDefinitionSpec(
+                    tagName = "ColorPicker",
+                    observedAttributes = listOf("value", "label"),
+                    formAssociated = true,
+                    controlStateSchema = FyreControlStateSchema.COLOR,
+                    defaultAriaRole = "combobox",
+                    dispatchedEvents = listOf("change"),
+                ),
+            ),
+            modifiers = listOf("padding", "background", "fontSize", "onTapGesture"),
+            nativeFunctions = listOf("scrollToTop", "focusNext"),
+            capabilityIds = listOf(
+                FyreCapabilityID.CLIPBOARD,
+                FyreCapabilityID.FILE_PICKER,
+                FyreCapabilityID.SHARE,
+                FyreCapabilityID.HAPTICS,
+            ),
+        )
+
+        // Verify pure wire codec round-trip
+        val encoded = CraneWireCodec.encodeDialectManifest(manifest)
+        val decoded = CraneWireCodec.decodeDialectManifest(encoded)
+        assertEquals(manifest, decoded)
+
+        // Verify LocalVMLMockHost & ProgrammaticMockHost JNI round-trip
+        for (host in listOf<FyreEngineHost>(LocalVMLMockHost(), ProgrammaticMockHost())) {
+            host.start()
+
+            host.registerDialectManifest(manifest)
+            val queried = host.queryDialectManifest()
+            assertEquals(manifest, queried)
+
+            // Capability invoke hook round-trip
+            host.setCapabilityHook { capId, method, payload ->
+                val payloadText = String(payload, Charsets.UTF_8)
+                """{"cap":"$capId","method":"$method","echo":$payloadText}""".toByteArray(Charsets.UTF_8)
+            }
+            val capRes = host.invokeCapability(
+                capabilityId = FyreCapabilityID.CLIPBOARD,
+                method = "writeString",
+                payloadJson = """{"value":"hello"}""".toByteArray(Charsets.UTF_8),
+            )
+            assertNotNull(capRes)
+            val capJson = String(capRes!!, Charsets.UTF_8)
+            assertTrue("Unexpected cap JSON: $capJson", capJson.contains(FyreCapabilityID.CLIPBOARD))
+            assertTrue("Unexpected cap JSON: $capJson", capJson.contains("writeString"))
+            assertTrue("Unexpected cap JSON: $capJson", capJson.contains("hello"))
+
+            // Native function invoke hook round-trip
+            val tabId = host.createTab(null, GeometrySnapshot())
+            host.setNativeFunctionHook { invokedTabId, nodeId, fnName, argJson ->
+                val argText = String(argJson, Charsets.UTF_8)
+                """{"tab":$invokedTabId,"node":$nodeId,"fn":"$fnName","arg":$argText}""".toByteArray(Charsets.UTF_8)
+            }
+            val fnRes = host.invokeNativeFunction(
+                tabId = tabId,
+                nodeId = 42L,
+                functionName = "scrollToTop",
+                argumentJson = """{"animated":true}""".toByteArray(Charsets.UTF_8),
+            )
+            assertNotNull(fnRes)
+            val fnJson = String(fnRes!!, Charsets.UTF_8)
+            assertTrue("Unexpected fn JSON: $fnJson", fnJson.contains("\"tab\":$tabId"))
+            assertTrue("Unexpected fn JSON: $fnJson", fnJson.contains("\"node\":42"))
+            assertTrue("Unexpected fn JSON: $fnJson", fnJson.contains("scrollToTop"))
+            assertTrue("Unexpected fn JSON: $fnJson", fnJson.contains("\"animated\":true"))
+
+            // DevTools start / query / stop lifecycle via native crane-mock
+            assertNull(host.queryDevToolsInfo())
+            val info = host.startDevTools(
+                FyreDevToolsOptions(
+                    enabled = true,
+                    host = "127.0.0.1",
+                    port = 9333,
+                    enableMCP = true,
+                    mcpPort = 9334,
+                ),
+            )
+            assertNotNull(info)
+            assertEquals(9333, info!!.port)
+            assertTrue(info.inspectorURL!!.contains("9333"))
+            assertTrue(info.frontendURL!!.contains("9333"))
+            assertTrue(info.mcpURL!!.contains("9334"))
+
+            val queriedInfo = host.queryDevToolsInfo()
+            assertEquals(info, queriedInfo)
+
+            host.stopDevTools()
+            assertNull(host.queryDevToolsInfo())
+
+            host.shutdown()
+        }
+    }
 }

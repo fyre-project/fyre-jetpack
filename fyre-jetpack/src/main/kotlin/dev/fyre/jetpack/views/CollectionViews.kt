@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -38,6 +40,8 @@ import dev.fyre.bridge.FyreControlState
 import dev.fyre.bridge.FyreScrollMetrics
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.FyreScrollCommand
+import dev.fyre.jetpack.core.LocalFyreIsFrozenSnapshot
+import dev.fyre.jetpack.core.LocalFyreReducedMotion
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseColorString
@@ -49,13 +53,14 @@ import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseVerticalArrangemen
 import dev.fyre.jetpack.registry.FyreElementRegistry
 import kotlin.math.roundToInt
 
-/** Lazy lists, grids, list items, tabs, and grouping containers for Jetpack Compose VML. */
+/** Lazy lists, grids, pagers, list items, tabs, and grouping containers for Jetpack Compose VML. */
 object CollectionViews {
 
     @OptIn(ExperimentalMaterial3Api::class)
     fun register(registry: FyreElementRegistry) {
         registry.registerElement("LazyColumn") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val reducedMotion = LocalFyreReducedMotion.current
             val listState = rememberLazyListState()
             val density = LocalDensity.current.density.coerceAtLeast(0.5f)
             val items = node.renderableNonTemplateChildren()
@@ -72,10 +77,10 @@ object CollectionViews {
 
             // Handle programmatic ScrollTo / ScrollIntoView commands targeting this list or its children.
             val pendingForSelf = session?.store?.pendingScrollCommands?.get(node.id)
-            LaunchedEffect(pendingForSelf?.requestID) {
+            LaunchedEffect(pendingForSelf?.requestID, reducedMotion) {
                 if (pendingForSelf is FyreScrollCommand.ScrollTo) {
                     val targetPx = (pendingForSelf.y * density).roundToInt().coerceAtLeast(0)
-                    if (pendingForSelf.animated) {
+                    if (pendingForSelf.animated && !reducedMotion) {
                         listState.animateScrollToItem(0, targetPx)
                     } else {
                         listState.scrollToItem(0, targetPx)
@@ -86,11 +91,15 @@ object CollectionViews {
             val childIntoView = session?.store?.pendingScrollCommands?.values?.firstOrNull { cmd ->
                 cmd is FyreScrollCommand.ScrollIntoView && items.any { it.id == cmd.nodeID }
             }
-            LaunchedEffect(childIntoView?.requestID) {
+            LaunchedEffect(childIntoView?.requestID, reducedMotion) {
                 if (childIntoView != null) {
                     val idx = items.indexOfFirst { it.id == childIntoView.nodeID }
                     if (idx >= 0) {
-                        if (childIntoView.animated) listState.animateScrollToItem(idx) else listState.scrollToItem(idx)
+                        if (childIntoView.animated && !reducedMotion) {
+                            listState.animateScrollToItem(idx)
+                        } else {
+                            listState.scrollToItem(idx)
+                        }
                     }
                     session.store.consumeScrollCommand(childIntoView.nodeID, childIntoView.requestID)
                 }
@@ -139,6 +148,7 @@ object CollectionViews {
 
         registry.registerElement("LazyRow") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val reducedMotion = LocalFyreReducedMotion.current
             val listState = rememberLazyListState()
             val density = LocalDensity.current.density.coerceAtLeast(0.5f)
             val items = node.renderableNonTemplateChildren()
@@ -154,15 +164,40 @@ object CollectionViews {
             val userScrollEnabled = node.boolAttribute("userScrollEnabled", default = true)
 
             val pendingForSelf = session?.store?.pendingScrollCommands?.get(node.id)
-            LaunchedEffect(pendingForSelf?.requestID) {
+            LaunchedEffect(pendingForSelf?.requestID, reducedMotion) {
                 if (pendingForSelf is FyreScrollCommand.ScrollTo) {
                     val targetPx = (pendingForSelf.x * density).roundToInt().coerceAtLeast(0)
-                    if (pendingForSelf.animated) {
+                    if (pendingForSelf.animated && !reducedMotion) {
                         listState.animateScrollToItem(0, targetPx)
                     } else {
                         listState.scrollToItem(0, targetPx)
                     }
                     session.store.consumeScrollCommand(node.id, pendingForSelf.requestID)
+                }
+            }
+
+            LaunchedEffect(listState, session) {
+                if (session != null) {
+                    snapshotFlow {
+                        listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                    }.collect { (index, offsetPx) ->
+                        val layoutInfo = listState.layoutInfo
+                        val viewportH = layoutInfo.viewportSize.height / density.toDouble()
+                        val viewportW = layoutInfo.viewportSize.width / density.toDouble()
+                        val approxItemW = layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
+                        val scrollX = (index * approxItemW + offsetPx) / density.toDouble()
+                        val contentW = (layoutInfo.totalItemsCount * approxItemW) / density.toDouble()
+                        session.geometry.updateScrollMetrics(
+                            nodeID = node.id,
+                            metrics = FyreScrollMetrics(
+                                scrollX = scrollX,
+                                contentWidth = maxOf(viewportW, contentW),
+                                contentHeight = viewportH,
+                                viewportWidth = viewportW,
+                                viewportHeight = viewportH,
+                            ),
+                        )
+                    }
                 }
             }
 
@@ -239,6 +274,54 @@ object CollectionViews {
             }
         }
 
+        registry.registerElement("HorizontalPager") { node, modifier, _ ->
+            val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val reducedMotion = LocalFyreReducedMotion.current
+            val pages = node.renderableNonTemplateChildren()
+            val targetPage = when (val cs = node.controlState) {
+                is FyreControlState.Selection -> cs.values.firstOrNull()?.toIntOrNull()
+                else -> null
+            } ?: node.intAttribute("selectedPage") ?: node.intAttribute("page") ?: 0
+            val safeInitial = if (pages.isEmpty()) 0 else targetPage.coerceIn(0, pages.lastIndex)
+            val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { pages.size })
+            val pageSpacing = parseDpString(node.attributeValue("pageSpacing") ?: node.attributeValue("spacing")) ?: 0.dp
+            val userScrollEnabled = node.boolAttribute("userScrollEnabled", default = true)
+
+            LaunchedEffect(targetPage, pages.size, node.serverControlSyncRevision, reducedMotion) {
+                if (pages.isNotEmpty()) {
+                    val clamped = targetPage.coerceIn(0, pages.lastIndex)
+                    if (pagerState.currentPage != clamped) {
+                        if (reducedMotion) pagerState.scrollToPage(clamped) else pagerState.animateScrollToPage(clamped)
+                    }
+                }
+            }
+
+            LaunchedEffect(pagerState, session, isFrozen) {
+                if (session != null && !isFrozen) {
+                    var lastSent = pagerState.settledPage
+                    snapshotFlow { pagerState.settledPage }.collect { page ->
+                        if (page != lastSent) {
+                            lastSent = page
+                            session.editControl(node, FyreControlState.Selection(listOf(page.toString())))
+                            session.dispatchCustomEvent(node, "pageChanged", """{"page":$page}""")
+                        }
+                    }
+                }
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = modifier,
+                pageSpacing = pageSpacing,
+                userScrollEnabled = userScrollEnabled,
+            ) { index ->
+                pages.getOrNull(index)?.let { child ->
+                    NodeView(node = child)
+                }
+            }
+        }
+
         registry.registerElement("ListItem") { node, modifier, resolvedStyle ->
             val headlineSlot = node.templateChild("headlineContent")
             val supportingSlot = node.templateChild("supportingContent")
@@ -299,6 +382,7 @@ object CollectionViews {
 
         registry.registerElement("Tab") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
             val selected = node.boolAttribute("selected", default = false)
             val enabled = !node.isDisabled
             val textSlot = node.templateChild("text")
@@ -309,13 +393,15 @@ object CollectionViews {
             Tab(
                 selected = selected,
                 onClick = {
-                    session?.activate(node)
-                    val parent = node.parent
-                    if (parent != null && (parent.tagName == "TabRow" || parent.tagName == "SecondaryTabRow")) {
-                        val siblings = parent.renderableNonTemplateChildren()
-                        val idx = siblings.indexOfFirst { it.id == node.id }
-                        if (idx >= 0) {
-                            session?.editControl(parent, FyreControlState.Selection(listOf(idx.toString())))
+                    if (!isFrozen) {
+                        session?.activate(node)
+                        val parent = node.parent
+                        if (parent != null && (parent.tagName == "TabRow" || parent.tagName == "SecondaryTabRow")) {
+                            val siblings = parent.renderableNonTemplateChildren()
+                            val idx = siblings.indexOfFirst { it.id == node.id }
+                            if (idx >= 0) {
+                                session?.editControl(parent, FyreControlState.Selection(listOf(idx.toString())))
+                            }
                         }
                     }
                 },

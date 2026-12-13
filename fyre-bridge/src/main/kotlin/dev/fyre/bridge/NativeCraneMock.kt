@@ -30,6 +30,14 @@ fun interface NativeProfileHookCallback {
     fun onProfile(profileWire: ByteArray)
 }
 
+fun interface NativeCapabilityHookCallback {
+    fun invoke(capabilityId: String, method: String, payloadJson: ByteArray): ByteArray?
+}
+
+fun interface NativeFunctionHookCallback {
+    fun invoke(tabId: Long, nodeId: Long, functionName: String, argumentJson: ByteArray): ByteArray?
+}
+
 /**
  * Android API 26+ & JVM 17 compatible native handle reaper built on [PhantomReference] and
  * [ReferenceQueue] so native `crane-mock` handles are deterministically released even if a caller
@@ -129,6 +137,8 @@ object NativeCraneMock {
     const val QUERY_RECORDED_PREFS: Int = 11
     const val QUERY_RECORDED_MEMORY: Int = 12
     const val QUERY_CAPABILITY_IDS: Int = 13
+    const val QUERY_DIALECT_MANIFEST: Int = 14
+    const val QUERY_DEVTOOLS_INFO: Int = 15
 
     init {
         loadNativeLibrary()
@@ -392,6 +402,38 @@ object NativeCraneMock {
 
     @JvmStatic
     external fun nativeHostSetProfileHook(handle: Long, hookObj: NativeProfileHookCallback?)
+
+    @JvmStatic
+    external fun nativeHostRegisterDialectManifest(handle: Long, manifestWire: ByteArray): Int
+
+    @JvmStatic
+    external fun nativeHostSetCapabilityHook(handle: Long, hookObj: NativeCapabilityHookCallback?)
+
+    @JvmStatic
+    external fun nativeHostInvokeCapability(
+        handle: Long,
+        capabilityId: String,
+        method: String,
+        payloadJson: ByteArray?,
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeHostSetNativeFunctionHook(handle: Long, hookObj: NativeFunctionHookCallback?)
+
+    @JvmStatic
+    external fun nativeHostInvokeNativeFunction(
+        handle: Long,
+        tabId: Long,
+        nodeId: Long,
+        functionName: String,
+        argumentJson: ByteArray?,
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeHostStartDevtools(handle: Long, optionsWire: ByteArray): ByteArray?
+
+    @JvmStatic
+    external fun nativeHostStopDevtools(handle: Long)
 
     @JvmStatic
     external fun nativeHostCreateTab(handle: Long, initialUrl: String?): Long

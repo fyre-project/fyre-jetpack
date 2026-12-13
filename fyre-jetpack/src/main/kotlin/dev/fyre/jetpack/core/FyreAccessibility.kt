@@ -26,14 +26,17 @@ data class FyreAccessibilitySpec(
     val describedBy: String? = null,
     val role: Role? = null,
     val isHeading: Boolean = false,
+    val headingLevel: Int? = null,
     val isHidden: Boolean = false,
     val toggleableState: ToggleableState? = null,
     val selected: Boolean? = null,
+    val expanded: Boolean? = null,
     val disabled: Boolean = false,
     val liveRegion: LiveRegionMode? = null,
     val valueMin: Float? = null,
     val valueMax: Float? = null,
     val valueNow: Float? = null,
+    val valueText: String? = null,
     val testTag: String? = null,
 ) {
     val isEmpty: Boolean
@@ -42,12 +45,15 @@ data class FyreAccessibilitySpec(
             describedBy == null &&
             role == null &&
             !isHeading &&
+            headingLevel == null &&
             !isHidden &&
             toggleableState == null &&
             selected == null &&
+            expanded == null &&
             !disabled &&
             liveRegion == null &&
             valueNow == null &&
+            valueText == null &&
             testTag == null
 
     companion object {
@@ -66,7 +72,8 @@ object FyreAccessibility {
         val describedBy = attributes["aria-describedby"]?.takeIf { it.isNotBlank() }
 
         val rawRole = attributes["role"]?.trim()?.lowercase()
-        val isHeading = rawRole == "heading"
+        val headingLevel = attributes["aria-level"]?.trim()?.toIntOrNull()?.takeIf { it in 1..6 }
+        val isHeading = rawRole == "heading" || headingLevel != null
         val role = when (rawRole) {
             "button" -> Role.Button
             "checkbox" -> Role.Checkbox
@@ -89,6 +96,7 @@ object FyreAccessibility {
         }
 
         val selected = attributes["aria-selected"]?.let { LocalVMLParser.boolAttributeValue(it) }
+        val expanded = attributes["aria-expanded"]?.let { LocalVMLParser.boolAttributeValue(it) }
         val disabled = attributes["aria-disabled"]?.let { LocalVMLParser.boolAttributeValue(it) } == true
 
         val liveRegion = when (attributes["aria-live"]?.trim()?.lowercase()) {
@@ -100,6 +108,7 @@ object FyreAccessibility {
         val valueMin = LocalVMLParser.parseFiniteDouble(attributes["aria-valuemin"])?.toFloat()
         val valueMax = LocalVMLParser.parseFiniteDouble(attributes["aria-valuemax"])?.toFloat()
         val valueNow = LocalVMLParser.parseFiniteDouble(attributes["aria-valuenow"])?.toFloat()
+        val valueText = attributes["aria-valuetext"]?.takeIf { it.isNotBlank() }
 
         val testTag = attributes["testTag"]?.takeIf { it.isNotBlank() }
             ?: attributes["id"]?.takeIf { it.isNotBlank() }
@@ -110,14 +119,17 @@ object FyreAccessibility {
             describedBy = describedBy,
             role = role,
             isHeading = isHeading,
+            headingLevel = headingLevel,
             isHidden = isHidden,
             toggleableState = toggleableState,
             selected = selected,
+            expanded = expanded,
             disabled = disabled,
             liveRegion = liveRegion,
             valueMin = valueMin,
             valueMax = valueMax,
             valueNow = valueNow,
+            valueText = valueText,
             testTag = testTag,
         )
         return if (spec.isEmpty) FyreAccessibilitySpec.EMPTY else spec
@@ -139,13 +151,16 @@ fun Modifier.applyFyreAccessibility(
         spec.describedBy != null ||
         spec.role != null ||
         spec.isHeading ||
+        spec.headingLevel != null ||
         spec.isHidden ||
         spec.toggleableState != null ||
         spec.selected != null ||
+        spec.expanded != null ||
         spec.disabled ||
         explicitDisabled ||
         spec.liveRegion != null ||
-        spec.valueNow != null
+        spec.valueNow != null ||
+        spec.valueText != null
 
     if (hasSemantics) {
         mod = mod.semantics {
@@ -158,11 +173,15 @@ fun Modifier.applyFyreAccessibility(
             if (spec.disabled || explicitDisabled) disabled()
             spec.liveRegion?.let { liveRegion = it }
 
-            val combinedStateDesc = listOfNotNull(spec.roleDescription, spec.describedBy)
-                .joinToString(", ")
-                .takeIf { it.isNotEmpty() }
-            if (combinedStateDesc != null) {
-                stateDescription = combinedStateDesc
+            val stateParts = buildList {
+                spec.valueText?.let(::add)
+                spec.expanded?.let { add(if (it) "expanded" else "collapsed") }
+                spec.headingLevel?.let { add("Heading level $it") }
+                spec.roleDescription?.let(::add)
+                spec.describedBy?.let(::add)
+            }
+            if (stateParts.isNotEmpty()) {
+                stateDescription = stateParts.joinToString(", ")
             }
 
             val now = spec.valueNow

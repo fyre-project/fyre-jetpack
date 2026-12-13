@@ -1111,14 +1111,15 @@ internal object CraneWireCodec {
         return w.toByteArray()
     }
 
-    fun encodeCSSEnv(env: FyreCSSEnv, preferredTextScale: Double = 1.0): ByteArray {
+    fun encodeCSSEnv(env: FyreCSSEnv, preferredTextScale: Double = env.preferredTextScale): ByteArray {
         val w = Writer(48)
         w.writeF64(env.safeAreaTop)
         w.writeF64(env.safeAreaBottom)
         w.writeF64(env.safeAreaLeading)
         w.writeF64(env.safeAreaTrailing)
         w.writeF64(env.keyboardInsetBottom)
-        w.writeF64(preferredTextScale)
+        val safeScale = if (preferredTextScale.isFinite() && preferredTextScale > 0.0) preferredTextScale else 1.0
+        w.writeF64(safeScale)
         return w.toByteArray()
     }
 
@@ -1433,5 +1434,116 @@ internal object CraneWireCodec {
             )
         }
         return list
+    }
+
+    // =========================================================================
+    // DialectManifest, DevToolsOptions & DevToolsInfo (crane-mock v0.2.0)
+    // =========================================================================
+
+    fun writeElementDefinitionSpec(w: Writer, spec: FyreElementDefinitionSpec) {
+        w.writeStr(spec.tagName)
+        w.writeStrList(spec.observedAttributes)
+        w.writeBool(spec.formAssociated)
+        w.writeU8(spec.controlStateSchema.wireValue)
+        w.writeStr(spec.defaultAriaRole)
+        w.writeStrList(spec.templateSlots)
+        w.writeBool(spec.contextSpecificModifiers)
+        w.writeStrList(spec.jsProperties)
+        w.writeStrList(spec.jsMethods)
+        w.writeStrList(spec.dispatchedEvents)
+    }
+
+    fun readElementDefinitionSpec(r: Reader): FyreElementDefinitionSpec {
+        val tagName = r.readStr()
+        val observedAttributes = r.readStrList()
+        val formAssociated = r.readBool()
+        val schemaRaw = r.readU8()
+        val controlStateSchema = FyreControlStateSchema.fromWireValue(schemaRaw)
+        val defaultAriaRole = r.readStr()
+        val templateSlots = r.readStrList()
+        val contextSpecificModifiers = r.readBool()
+        val jsProperties = r.readStrList()
+        val jsMethods = r.readStrList()
+        val dispatchedEvents = r.readStrList()
+        return FyreElementDefinitionSpec(
+            tagName = tagName,
+            observedAttributes = observedAttributes,
+            formAssociated = formAssociated,
+            controlStateSchema = controlStateSchema,
+            defaultAriaRole = defaultAriaRole,
+            templateSlots = templateSlots,
+            contextSpecificModifiers = contextSpecificModifiers,
+            jsProperties = jsProperties,
+            jsMethods = jsMethods,
+            dispatchedEvents = dispatchedEvents,
+        )
+    }
+
+    fun encodeDialectManifest(manifest: FyreDialectManifest): ByteArray {
+        val w = Writer(512)
+        w.writeU32(WIRE_MAGIC)
+        w.writeStr(manifest.dialect)
+        w.writeStr(manifest.contentType)
+        w.writeStr(manifest.vssMediaType)
+        w.writeU32(manifest.elements.size)
+        for (spec in manifest.elements) {
+            writeElementDefinitionSpec(w, spec)
+        }
+        w.writeStrList(manifest.modifiers)
+        w.writeStrList(manifest.nativeFunctions)
+        w.writeStrList(manifest.capabilityIds)
+        return w.toByteArray()
+    }
+
+    fun decodeDialectManifest(bytes: ByteArray): FyreDialectManifest {
+        val r = Reader(bytes)
+        val magic = r.readU32()
+        if (magic != WIRE_MAGIC) throw IllegalArgumentException("Invalid DialectManifest wire magic: $magic")
+        val dialect = r.readStr()
+        val contentType = r.readStr()
+        val vssMediaType = r.readStr()
+        val elemCount = r.readU32()
+        if (elemCount < 0 || elemCount > MAX_LIST_ITEMS) {
+            throw IllegalArgumentException("Invalid DialectManifest element count: $elemCount")
+        }
+        val elements = ArrayList<FyreElementDefinitionSpec>(elemCount)
+        repeat(elemCount) { elements.add(readElementDefinitionSpec(r)) }
+        val modifiers = r.readStrList()
+        val nativeFunctions = r.readStrList()
+        val capabilityIds = r.readStrList()
+        return FyreDialectManifest(
+            dialect = dialect,
+            contentType = contentType,
+            vssMediaType = vssMediaType,
+            elements = elements,
+            modifiers = modifiers,
+            nativeFunctions = nativeFunctions,
+            capabilityIds = capabilityIds,
+        )
+    }
+
+    fun encodeDevToolsOptions(options: FyreDevToolsOptions): ByteArray {
+        val w = Writer(32)
+        w.writeBool(options.enabled)
+        w.writeStr(options.host)
+        w.writeU16(options.port.coerceIn(0, 65_535))
+        w.writeBool(options.enableMCP)
+        w.writeU16(options.mcpPort.coerceIn(0, 65_535))
+        return w.toByteArray()
+    }
+
+    fun decodeDevToolsInfo(bytes: ByteArray): Pair<Boolean, FyreDevToolsInfo> {
+        val r = Reader(bytes)
+        val active = r.readBool()
+        val inspectorUrl = r.readStr().ifEmpty { null }
+        val frontendUrl = r.readStr().ifEmpty { null }
+        val mcpUrl = r.readStr().ifEmpty { null }
+        val port = r.readU16()
+        return active to FyreDevToolsInfo(
+            inspectorURL = inspectorUrl,
+            frontendURL = frontendUrl,
+            mcpURL = mcpUrl,
+            port = port,
+        )
     }
 }

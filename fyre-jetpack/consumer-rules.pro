@@ -1,0 +1,42 @@
+# Fyre Jetpack Compose R8 / ProGuard Consumer Rules
+#
+# 1. Preserve JNI callback interfaces and NativeCraneMock entry points invoked from libcrane_mock.
+-keep class dev.fyre.bridge.NativeCraneMock {
+    native <methods>;
+}
+-keep interface dev.fyre.bridge.Native*Callback {
+    *;
+}
+-keepclassmembers class * implements dev.fyre.bridge.NativeEventCallback {
+    public void onEvent(int, long, byte[]);
+}
+-keepclassmembers class * implements dev.fyre.bridge.NativeDynamicRouteCallback {
+    public byte[] handle(java.lang.String, java.lang.String, byte[]);
+}
+-keepclassmembers class * implements dev.fyre.bridge.NativeSupportsProbeCallback {
+    public boolean probe(java.lang.String);
+}
+-keepclassmembers class * implements dev.fyre.bridge.NativeInputHookCallback {
+    public void onInput(long, byte[]);
+}
+-keepclassmembers class * implements dev.fyre.bridge.NativeDialogHookCallback {
+    public void onDialog(long, byte[]);
+}
+-keepclassmembers class * implements dev.fyre.bridge.NativeProfileHookCallback {
+    public void onProfile(byte[]);
+}
+-keepclassmembers class * implements dev.fyre.bridge.NativeCapabilityHookCallback {
+    public byte[] invoke(java.lang.String, java.lang.String, byte[]);
+}
+-keepclassmembers class * implements dev.fyre.bridge.NativeFunctionHookCallback {
+    public byte[] invoke(long, long, java.lang.String, byte[]);
+}
+
+# 2. Strip DEBUG-only DX overlays and node highlight helpers in Release builds.
+-assumenosideeffects class dev.fyre.jetpack.core.FyreDiagnosticsOverlayKt {
+    public static void FyreDiagnosticsOverlay(...);
+    public static void FyreNodeHighlightOverlay(...);
+}
+-assumenosideeffects class dev.fyre.jetpack.core.FyreDiagnostics {
+    private static void logToAndroid(...);
+}

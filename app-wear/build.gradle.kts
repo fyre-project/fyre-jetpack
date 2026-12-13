@@ -42,6 +42,12 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        allWarningsAsErrors.set(true)
+    }
+}
+
 dependencies {
     implementation(project(":fyre-bridge"))
     implementation(project(":fyre-jetpack"))

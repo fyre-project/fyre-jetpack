@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.fyre.bridge.FyreControlState
 import dev.fyre.bridge.LocalVMLParser
+import dev.fyre.jetpack.core.FyreDiagnostics
 import dev.fyre.jetpack.core.FyreNode
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -30,8 +32,20 @@ import kotlin.math.roundToInt
  */
 object ModifierValueResolvers {
 
-    /** Resolves `attr(name [type(<t>)][, fallback])` against [node], falling back cleanly. */
+    /** Resolves `attr(name [type(<t>)][, fallback])` and `$binding` references against [node]. */
     fun unwrapAttr(expr: ModifierExpr, node: FyreNode?): ModifierExpr? {
+        if (expr is ModifierExpr.BindingRef) {
+            val boundRaw = resolveBindingRawValue(expr.name, node) ?: return null
+            val trimmed = boundRaw.trim()
+            return when {
+                trimmed.equals("true", ignoreCase = true) -> ModifierExpr.BoolLit(true)
+                trimmed.equals("false", ignoreCase = true) -> ModifierExpr.BoolLit(false)
+                else -> parseLengthString(trimmed)
+                    ?: parseColorExprFromString(trimmed)
+                    ?: LocalVMLParser.parseFiniteDouble(trimmed)?.let { ModifierExpr.NumberLit(it) }
+                    ?: ModifierExpr.StringLit(boundRaw)
+            }
+        }
         if (expr !is ModifierExpr.AttrRef) return expr
         val raw = node?.attributeValue(expr.name)
         if (raw == null) {
@@ -56,6 +70,38 @@ object ModifierValueResolvers {
                     ?: parseColorExprFromString(trimmed)
                     ?: ModifierExpr.StringLit(raw)
             }
+        }
+    }
+
+    /** Extracts a `$binding` variable name from a [ModifierExpr.BindingRef], or `null`. */
+    fun extractBindingName(expr: ModifierExpr?): String? = (expr as? ModifierExpr.BindingRef)?.name
+
+    /** Extracts a `:slotName` template slot child from [node], emitting `FYRE-TAG-003` if missing. */
+    fun resolveSlotNode(expr: ModifierExpr?, node: FyreNode?): FyreNode? {
+        val slotRef = expr as? ModifierExpr.SlotRef ?: return null
+        if (node == null) return null
+        val found = node.templateChild(slotRef.name)
+        if (found == null) {
+            FyreDiagnostics.missingTemplateSlot(
+                slotName = slotRef.name,
+                tagName = node.tagName.ifEmpty { null },
+                nodeID = node.id,
+            )
+        }
+        return found
+    }
+
+    private fun resolveBindingRawValue(bindingName: String, node: FyreNode?): String? {
+        if (node == null) return null
+        node.attributeValue(bindingName)?.let { return it }
+        return when (val cs = node.controlState) {
+            is FyreControlState.Text -> cs.value
+            is FyreControlState.Checked -> cs.isChecked.toString()
+            is FyreControlState.Numeric -> cs.value.toString()
+            is FyreControlState.Date -> cs.iso8601
+            is FyreControlState.Color -> cs.cssValue
+            is FyreControlState.Selection -> cs.values.firstOrNull()
+            else -> null
         }
     }
 

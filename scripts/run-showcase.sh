@@ -48,6 +48,7 @@ Usage:
   ./scripts/run-showcase.sh tv [--route /path]         Build & launch :app on Android TV AVD (default: fyre_tv)
   ./scripts/run-showcase.sh watch [--route /path]      Build & launch :app-wear on Wear OS AVD (default: fyre_watch)
   ./scripts/run-showcase.sh xr [--route /path]         Build & launch :app on Android XR AVD (default: fyre_xr)
+  ./scripts/run-showcase.sh multi [targets...]         Build once & launch multiple targets (default: phone tablet fold tv watch xr)
   ./scripts/run-showcase.sh emulator [--route /path]   Alias for 'phone'
 
 Options for device targets:
@@ -65,6 +66,7 @@ Examples:
   ./scripts/run-showcase.sh tv --route /animations
   ./scripts/run-showcase.sh watch --route /counter
   ./scripts/run-showcase.sh xr --route /device-native
+  ./scripts/run-showcase.sh multi phone tablet watch --route /vss
 EOF
 }
 
@@ -433,6 +435,79 @@ launch_target() {
     fi
 }
 
+launch_multi_targets() {
+    local targets=()
+    local route_arg=""
+    local skip_build="${FYRE_SHOWCASE_NO_BUILD:-0}"
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --route)
+                route_arg="${2:-}"
+                shift 2
+                ;;
+            --route=*)
+                route_arg="${1#--route=}"
+                shift
+                ;;
+            --no-build)
+                skip_build="1"
+                shift
+                ;;
+            phone|tablet|fold|tv|watch|xr)
+                targets+=("$1")
+                shift
+                ;;
+            emulator)
+                targets+=("phone")
+                shift
+                ;;
+            *)
+                echo "Unknown target or option for 'multi': $1" >&2
+                usage
+                exit 1
+                ;;
+        esac
+    done
+
+    if [[ "${#targets[@]}" -eq 0 ]]; then
+        targets=(phone tablet fold tv watch xr)
+    fi
+
+    local need_main=0
+    local need_wear=0
+    local t
+    for t in "${targets[@]}"; do
+        if [[ "${t}" == "watch" ]]; then
+            need_wear=1
+        else
+            need_main=1
+        fi
+    done
+
+    if [[ "${skip_build}" != "1" ]]; then
+        local gradle_tasks=()
+        if [[ "${need_main}" -eq 1 ]]; then
+            gradle_tasks+=(":app:assembleDebug")
+        fi
+        if [[ "${need_wear}" -eq 1 ]]; then
+            gradle_tasks+=(":app-wear:assembleDebug")
+        fi
+        if [[ "${#gradle_tasks[@]}" -gt 0 ]]; then
+            run_gradle "${gradle_tasks[@]}"
+        fi
+    fi
+
+    for t in "${targets[@]}"; do
+        echo "=== Launching target: ${t} ==="
+        if [[ -n "${route_arg}" ]]; then
+            launch_target "${t}" --no-build --route "${route_arg}"
+        else
+            launch_target "${t}" --no-build
+        fi
+    done
+}
+
 COMMAND="${1:-}"
 if [[ -z "${COMMAND}" || "${COMMAND}" == "-h" || "${COMMAND}" == "--help" || "${COMMAND}" == "help" ]]; then
     usage
@@ -462,6 +537,10 @@ case "${COMMAND}" in
 
     tablet|fold|tv|watch|xr)
         launch_target "${COMMAND}" "$@"
+        ;;
+
+    multi)
+        launch_multi_targets "$@"
         ;;
 
     *)

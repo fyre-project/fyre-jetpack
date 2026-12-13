@@ -8,16 +8,20 @@ import dev.fyre.jetpack.registry.FyreElementRegistry
 /**
  * Bounded LRU-cached Jetpack Compose modifier parser and evaluator.
  *
- * Implements O(1) per-statement caching (capacity 512) so VSS 1.0 interned style tables
- * (`node.resolvedStyleStatements`) hit cache independently per modifier statement across frames.
- * Invalid individual statements emit structured diagnostics (`FYRE-MOD-001`, `FYRE-MOD-002`,
- * `FYRE-MOD-004`) and are skipped cleanly while all remaining valid statements still apply.
+ * Features:
+ * - O(1) per-statement LRU cache (capacity 512) automatically invalidated whenever
+ *   [FyreElementRegistry.modifierGeneration] advances.
+ * - VSS 1.0 §11 cross-statement context partitioning (`Text` / `Image` / `Shape` modifiers
+ *   evaluated before general `View` modifiers across separate statements, emitting `FYRE-MOD-003`
+ *   on incompatible context targets or intra-statement post-View context violations).
+ * - Per-statement fault isolation (`FYRE-MOD-001`, `FYRE-MOD-002`, `FYRE-MOD-003`, `FYRE-MOD-004`).
  */
 class ModifierParser(
     val registry: FyreElementRegistry,
     private val maxCacheEntries: Int = DEFAULT_CACHE_CAPACITY,
 ) {
     private val cacheLock = Any()
+    private var lastObservedGeneration: Long = registry.modifierGeneration
     private val statementCache = object : LinkedHashMap<String, ModifierChainParseResult>(maxCacheEntries, 0.75f, true) {
         override fun removeEldestEntry(
             eldest: MutableMap.MutableEntry<String, ModifierChainParseResult>?,
@@ -25,11 +29,15 @@ class ModifierParser(
     }
 
     val cacheSize: Int
-        get() = synchronized(cacheLock) { statementCache.size }
+        get() = synchronized(cacheLock) {
+            syncGenerationLocked()
+            statementCache.size
+        }
 
     fun clearCache() {
         synchronized(cacheLock) {
             statementCache.clear()
+            lastObservedGeneration = registry.modifierGeneration
         }
     }
 
@@ -76,7 +84,8 @@ class ModifierParser(
 
     /**
      * Parses and evaluates a list of VSS / inline modifier statements using independent O(1)
-     * per-statement LRU caching and per-statement fault isolation.
+     * per-statement LRU caching, VSS §11 cross-statement context partitioning, and per-statement
+     * fault isolation.
      */
     fun parse(
         statements: List<String>,
@@ -87,10 +96,19 @@ class ModifierParser(
         if (statements.isEmpty()) return FyreResolvedStyle(modifier = baseModifier)
 
         val effectiveContext = if (context.node == null && node != null) context.copy(node = node) else context
+        val targetNode = effectiveContext.node
+        val elementTarget = targetNode?.tagName?.takeIf { it.isNotEmpty() }?.let {
+            registry.modifierTargetForElement(it)
+        }
+
         val builder = FyreStyleBuilder(initialModifier = baseModifier)
+        val contextSpecificPhase = mutableListOf<Pair<ModifierCall, FyreModifierHandler>>()
+        val viewPhase = mutableListOf<Pair<ModifierCall, FyreModifierHandler>>()
         var totalModifiers = 0
+        var budgetExceeded = false
 
         for (rawStatement in statements) {
+            if (budgetExceeded) break
             val trimmed = rawStatement.trim()
             if (trimmed.isEmpty()) continue
 
@@ -98,21 +116,23 @@ class ModifierParser(
             if (parsed.error != null) {
                 FyreDiagnostics.modifierSyntaxError(
                     detail = parsed.error.message ?: "Syntax error in modifier statement '$trimmed'.",
-                    tagName = effectiveContext.node?.tagName?.ifEmpty { null },
-                    nodeID = effectiveContext.node?.id,
+                    tagName = targetNode?.tagName?.ifEmpty { null },
+                    nodeID = targetNode?.id,
                 )
                 continue
             }
 
+            var seenViewModifierInStatement = false
             for (call in parsed.calls) {
                 totalModifiers += 1
                 if (totalModifiers > ModifierSyntaxParser.MAX_MODIFIERS) {
                     FyreDiagnostics.modifierSyntaxError(
                         detail = "Element exceeded maximum of ${ModifierSyntaxParser.MAX_MODIFIERS} modifiers.",
-                        tagName = effectiveContext.node?.tagName?.ifEmpty { null },
-                        nodeID = effectiveContext.node?.id,
+                        tagName = targetNode?.tagName?.ifEmpty { null },
+                        nodeID = targetNode?.id,
                     )
-                    return builder.build()
+                    budgetExceeded = true
+                    break
                 }
 
                 val handler = registry.modifier(call.name)
@@ -120,41 +140,98 @@ class ModifierParser(
                     FyreDiagnostics.unknownModifier(
                         modifierName = call.name,
                         suggestion = registry.caseInsensitiveModifierMatch(call.name),
-                        tagName = effectiveContext.node?.tagName?.ifEmpty { null },
-                        nodeID = effectiveContext.node?.id,
+                        tagName = targetNode?.tagName?.ifEmpty { null },
+                        nodeID = targetNode?.id,
                     )
                     continue
                 }
 
-                val applied = try {
-                    handler.apply(call, builder, effectiveContext)
-                } catch (e: Exception) {
-                    FyreDiagnostics.invalidModifierArgs(
-                        modifierName = call.name,
-                        detail = e.message ?: e::class.simpleName ?: "Modifier execution failed",
-                        tagName = effectiveContext.node?.tagName?.ifEmpty { null },
-                        nodeID = effectiveContext.node?.id,
-                    )
-                    false
-                }
-                if (applied) {
-                    builder.appliedCount += 1
+                val modTarget = handler.target
+                if (elementTarget != null && modTarget != FyreModifierTarget.VIEW) {
+                    // VSS §11: verify context compatibility for Text / Image / Shape modifiers
+                    if (modTarget != elementTarget) {
+                        FyreDiagnostics.modifierOrderViolation(
+                            modifierName = call.name,
+                            detail = "${modTarget.name.lowercase()}-only modifier cannot be applied to <${targetNode.tagName}> (${elementTarget.name.lowercase()} context).",
+                            hint = "Apply '${call.name}' only to ${modTarget.name.lowercase()} elements.",
+                            tagName = targetNode.tagName,
+                            nodeID = targetNode.id,
+                        )
+                        continue
+                    }
+                    // Intra-statement ordering: context-specific call chained after a View modifier
+                    // emits FYRE-MOD-003 while still partitioning cleanly into contextSpecificPhase.
+                    if (seenViewModifierInStatement) {
+                        FyreDiagnostics.modifierOrderViolation(
+                            modifierName = call.name,
+                            detail = "${modTarget.name.lowercase()} modifier '${call.name}' chained after a View modifier in the same statement.",
+                            hint = "Place '${call.name}' before View modifiers or in a separate semicolon-delimited VSS statement.",
+                            tagName = targetNode.tagName,
+                            nodeID = targetNode.id,
+                        )
+                    }
+                    contextSpecificPhase.add(call to handler)
+                } else {
+                    if (modTarget == FyreModifierTarget.VIEW) {
+                        seenViewModifierInStatement = true
+                    }
+                    viewPhase.add(call to handler)
                 }
             }
+        }
+
+        // VSS §11: evaluate context-specific modifiers BEFORE general View modifiers.
+        for ((call, handler) in contextSpecificPhase) {
+            applySafely(call, handler, builder, effectiveContext)
+        }
+        for ((call, handler) in viewPhase) {
+            applySafely(call, handler, builder, effectiveContext)
         }
 
         return builder.build()
     }
 
+    private fun applySafely(
+        call: ModifierCall,
+        handler: FyreModifierHandler,
+        builder: FyreStyleBuilder,
+        context: FyreModifierApplyContext,
+    ) {
+        val applied = try {
+            handler.apply(call, builder, context)
+        } catch (e: Exception) {
+            FyreDiagnostics.invalidModifierArgs(
+                modifierName = call.name,
+                detail = e.message ?: e::class.simpleName ?: "Modifier execution failed",
+                tagName = context.node?.tagName?.ifEmpty { null },
+                nodeID = context.node?.id,
+            )
+            false
+        }
+        if (applied) {
+            builder.appliedCount += 1
+        }
+    }
+
     internal fun parseStatementCached(statement: String): ModifierChainParseResult {
         synchronized(cacheLock) {
+            syncGenerationLocked()
             statementCache[statement]?.let { return it }
         }
         val parsed = ModifierSyntaxParser.parse(statement)
         synchronized(cacheLock) {
+            syncGenerationLocked()
             statementCache[statement] = parsed
         }
         return parsed
+    }
+
+    private fun syncGenerationLocked() {
+        val currentGen = registry.modifierGeneration
+        if (currentGen != lastObservedGeneration) {
+            statementCache.clear()
+            lastObservedGeneration = currentGen
+        }
     }
 
     companion object {

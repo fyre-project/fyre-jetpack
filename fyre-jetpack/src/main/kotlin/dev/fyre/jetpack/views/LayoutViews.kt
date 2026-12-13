@@ -1,6 +1,12 @@
 package dev.fyre.jetpack.views
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,10 +15,19 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.BottomAppBar
+import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -22,7 +37,11 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LargeFloatingActionButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -30,24 +49,45 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.contentColorFor
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.fyre.bridge.FyreControlState
+import dev.fyre.bridge.FyreScrollMetrics
+import dev.fyre.jetpack.core.FyreDiagnostics
 import dev.fyre.jetpack.core.FyreNode
+import dev.fyre.jetpack.core.FyreScrollCommand
 import dev.fyre.jetpack.core.LocalFyreBoxScope
 import dev.fyre.jetpack.core.LocalFyreColumnScope
+import dev.fyre.jetpack.core.LocalFyreIsFrozenSnapshot
+import dev.fyre.jetpack.core.LocalFyreReducedMotion
 import dev.fyre.jetpack.core.LocalFyreRowScope
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
@@ -61,9 +101,12 @@ import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseShapeString
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseVerticalAlignment
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseVerticalArrangement
 import dev.fyre.jetpack.registry.FyreElementRegistry
+import kotlin.math.roundToInt
 
 /** Material 3 and Foundation layout container views for Jetpack Compose VML. */
 object LayoutViews {
+
+    private enum class TopBarVariant { SMALL, CENTERED, MEDIUM, LARGE }
 
     @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
     fun register(registry: FyreElementRegistry) {
@@ -127,6 +170,22 @@ object LayoutViews {
                     RenderChildren(node)
                 }
             }
+        }
+
+        registry.registerElement("ScrollView") { node, modifier, _ ->
+            RenderScrollView(node = node, modifier = modifier)
+        }
+
+        registry.registerElement("NavigationLink") { node, modifier, _ ->
+            RenderNavigationLink(node = node, modifier = modifier)
+        }
+
+        registry.registerElement("DisclosureGroup") { node, modifier, _ ->
+            RenderDisclosureGroup(node = node, modifier = modifier)
+        }
+
+        registry.registerElement("ContentUnavailableView") { node, modifier, _ ->
+            RenderContentUnavailableView(node = node, modifier = modifier)
         }
 
         registry.registerElement("Spacer") { node, modifier, _ ->
@@ -380,11 +439,45 @@ object LayoutViews {
         }
 
         registry.registerElement("TopAppBar") { node, modifier, resolvedStyle ->
-            RenderTopAppBar(node = node, modifier = modifier, resolvedStyle = resolvedStyle, centered = false)
+            RenderTopAppBar(node = node, modifier = modifier, resolvedStyle = resolvedStyle, variant = TopBarVariant.SMALL)
         }
 
         registry.registerElement("CenterAlignedTopAppBar") { node, modifier, resolvedStyle ->
-            RenderTopAppBar(node = node, modifier = modifier, resolvedStyle = resolvedStyle, centered = true)
+            RenderTopAppBar(node = node, modifier = modifier, resolvedStyle = resolvedStyle, variant = TopBarVariant.CENTERED)
+        }
+
+        registry.registerElement("MediumTopAppBar") { node, modifier, resolvedStyle ->
+            RenderTopAppBar(node = node, modifier = modifier, resolvedStyle = resolvedStyle, variant = TopBarVariant.MEDIUM)
+        }
+
+        registry.registerElement("LargeTopAppBar") { node, modifier, resolvedStyle ->
+            RenderTopAppBar(node = node, modifier = modifier, resolvedStyle = resolvedStyle, variant = TopBarVariant.LARGE)
+        }
+
+        registry.registerElement("BottomAppBar") { node, modifier, resolvedStyle ->
+            val containerColor = resolvedStyle.containerColor
+                ?: parseColorString(node.attributeValue("containerColor"))
+                ?: BottomAppBarDefaults.containerColor
+            val contentColor = resolvedStyle.contentColor
+                ?: parseColorString(node.attributeValue("contentColor"))
+                ?: contentColorFor(containerColor)
+            val tonalElev = resolvedStyle.tonalElevation
+                ?: parseDpString(node.attributeValue("tonalElevation"))
+                ?: BottomAppBarDefaults.ContainerElevation
+            val fabSlot = node.templateChild("floatingActionButton")
+
+            BottomAppBar(
+                actions = {
+                    CompositionLocalProvider(LocalFyreRowScope provides this) {
+                        RenderChildren(node)
+                    }
+                },
+                modifier = modifier,
+                floatingActionButton = fabSlot?.let { slot -> { NodeView(slot) } },
+                containerColor = containerColor,
+                contentColor = contentColor,
+                tonalElevation = tonalElev,
+            )
         }
 
         registry.registerElement("NavigationBar") { node, modifier, resolvedStyle ->
@@ -410,8 +503,17 @@ object LayoutViews {
         }
 
         registry.registerElement("NavigationBarItem") { node, modifier, _ ->
-            val rowScope = LocalFyreRowScope.current ?: return@registerElement
+            val rowScope = LocalFyreRowScope.current
+            if (rowScope == null) {
+                FyreDiagnostics.missingEnvironment(
+                    requirement = "NavigationBarItem requires a parent NavigationBar RowScope",
+                    tagName = node.tagName.ifEmpty { null },
+                    nodeID = node.id,
+                )
+                return@registerElement
+            }
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
             val selected = node.boolAttribute("selected", default = false)
             val enabled = !node.isDisabled
             val alwaysShowLabel = node.boolAttribute("alwaysShowLabel", default = true)
@@ -423,7 +525,7 @@ object LayoutViews {
             with(rowScope) {
                 NavigationBarItem(
                     selected = selected,
-                    onClick = { session?.activate(node) },
+                    onClick = { if (!isFrozen) session?.activate(node) },
                     enabled = enabled,
                     alwaysShowLabel = alwaysShowLabel,
                     modifier = modifier,
@@ -467,6 +569,7 @@ object LayoutViews {
 
         registry.registerElement("NavigationRailItem") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
             val selected = node.boolAttribute("selected", default = false)
             val enabled = !node.isDisabled
             val alwaysShowLabel = node.boolAttribute("alwaysShowLabel", default = true)
@@ -477,7 +580,7 @@ object LayoutViews {
 
             NavigationRailItem(
                 selected = selected,
-                onClick = { session?.activate(node) },
+                onClick = { if (!isFrozen) session?.activate(node) },
                 enabled = enabled,
                 alwaysShowLabel = alwaysShowLabel,
                 modifier = modifier,
@@ -499,38 +602,20 @@ object LayoutViews {
         }
 
         registry.registerElement("FloatingActionButton") { node, modifier, resolvedStyle ->
-            val session = LocalFyreSession.current
-            val containerColor = resolvedStyle.containerColor
-                ?: parseColorString(node.attributeValue("containerColor"))
-                ?: FloatingActionButtonDefaults.containerColor
-            val contentColor = resolvedStyle.contentColor
-                ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
-            val shape = resolvedStyle.shape
-                ?: parseShapeString(node.attributeValue("shape"))
-                ?: FloatingActionButtonDefaults.shape
-            val iconName = node.attributeValue("icon")
+            RenderFab(node = node, modifier = modifier, resolvedStyle = resolvedStyle, size = FabSize.STANDARD)
+        }
 
-            FloatingActionButton(
-                onClick = { session?.activate(node) },
-                modifier = modifier,
-                shape = shape,
-                containerColor = containerColor,
-                contentColor = contentColor,
-            ) {
-                val kids = node.renderableNonTemplateChildren()
-                if (kids.isNotEmpty()) {
-                    for (child in kids) {
-                        key(child.id) { NodeView(child) }
-                    }
-                } else if (!iconName.isNullOrBlank()) {
-                    RenderMaterialIconByName(iconName, contentDescription = node.attributeValue("contentDescription"))
-                }
-            }
+        registry.registerElement("SmallFloatingActionButton") { node, modifier, resolvedStyle ->
+            RenderFab(node = node, modifier = modifier, resolvedStyle = resolvedStyle, size = FabSize.SMALL)
+        }
+
+        registry.registerElement("LargeFloatingActionButton") { node, modifier, resolvedStyle ->
+            RenderFab(node = node, modifier = modifier, resolvedStyle = resolvedStyle, size = FabSize.LARGE)
         }
 
         registry.registerElement("ExtendedFloatingActionButton") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
             val containerColor = resolvedStyle.containerColor
                 ?: parseColorString(node.attributeValue("containerColor"))
                 ?: FloatingActionButtonDefaults.containerColor
@@ -547,7 +632,7 @@ object LayoutViews {
             val labelText = node.attributeValue("text") ?: node.textContent.trim()
 
             ExtendedFloatingActionButton(
-                onClick = { session?.activate(node) },
+                onClick = { if (!isFrozen) session?.activate(node) },
                 modifier = modifier,
                 expanded = expanded,
                 shape = shape,
@@ -566,15 +651,89 @@ object LayoutViews {
             )
         }
 
+        registry.registerElement("Snackbar") { node, modifier, resolvedStyle ->
+            val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val containerColor = resolvedStyle.containerColor
+                ?: parseColorString(node.attributeValue("containerColor"))
+                ?: MaterialTheme.colorScheme.inverseSurface
+            val contentColor = resolvedStyle.contentColor
+                ?: parseColorString(node.attributeValue("contentColor"))
+                ?: MaterialTheme.colorScheme.inverseOnSurface
+            val actionLabel = node.attributeValue("actionLabel") ?: node.attributeValue("action")
+            val message = node.attributeValue("message") ?: node.attributeValue("text") ?: node.textContent.trim()
+            val kids = node.renderableNonTemplateChildren()
+
+            Snackbar(
+                modifier = modifier,
+                containerColor = containerColor,
+                contentColor = contentColor,
+                action = if (!actionLabel.isNullOrBlank()) {
+                    {
+                        TextButton(
+                            onClick = {
+                                if (!isFrozen) {
+                                    session?.activate(node)
+                                    session?.dispatchCustomEvent(node, "action")
+                                }
+                            },
+                        ) {
+                            Text(actionLabel)
+                        }
+                    }
+                } else {
+                    null
+                },
+            ) {
+                if (kids.any { it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT }) {
+                    for (child in kids) {
+                        key(child.id) { NodeView(child) }
+                    }
+                } else {
+                    Text(message)
+                }
+            }
+        }
+
+        registry.registerElement("PullToRefreshBox") { node, modifier, _ ->
+            val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = extractBindingAttr(node, "isRefreshing", "refreshing")
+            val isRefreshing = resolveBoundBoolAttr(
+                node = node,
+                attrNames = arrayOf("isRefreshing", "refreshing"),
+                default = false,
+            )
+
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    if (!isFrozen) {
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, "true", eventName = "refresh")
+                        } else {
+                            session?.dispatchCustomEvent(node, "refresh")
+                        }
+                    }
+                },
+                modifier = modifier,
+            ) {
+                CompositionLocalProvider(LocalFyreBoxScope provides this) {
+                    RenderChildren(node)
+                }
+            }
+        }
+
         registry.registerElement("ModalBottomSheet") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
-            val openAttrName = when {
-                node.attributes.containsKey("open") -> "open"
-                node.attributes.containsKey("visible") -> "visible"
-                node.attributes.containsKey("isPresented") -> "isPresented"
-                else -> "open"
-            }
-            val isOpen = node.boolAttribute(openAttrName, default = false)
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = extractBindingAttr(node, "open", "visible", "isPresented")
+                ?: resolvedStyle.eventConfig.boundVisibilityAttribute
+            val isOpen = resolvedStyle.eventConfig.boundVisibilityValue ?: resolveBoundBoolAttr(
+                node = node,
+                attrNames = arrayOf("open", "visible", "isPresented"),
+                default = false,
+            )
             if (!isOpen) return@registerElement
 
             val containerColor = resolvedStyle.containerColor
@@ -586,7 +745,13 @@ object LayoutViews {
 
             ModalBottomSheet(
                 onDismissRequest = {
-                    session?.dispatchCustomEvent(node, "dismiss")
+                    if (!isFrozen) {
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, "false", eventName = "dismiss")
+                        } else {
+                            session?.dispatchCustomEvent(node, "dismiss")
+                        }
+                    }
                 },
                 modifier = modifier,
                 containerColor = containerColor,
@@ -600,13 +765,14 @@ object LayoutViews {
 
         registry.registerElement("FullScreenDialog") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
-            val openAttrName = when {
-                node.attributes.containsKey("open") -> "open"
-                node.attributes.containsKey("visible") -> "visible"
-                node.attributes.containsKey("isPresented") -> "isPresented"
-                else -> "open"
-            }
-            val isOpen = node.boolAttribute(openAttrName, default = false)
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = extractBindingAttr(node, "open", "visible", "isPresented")
+                ?: resolvedStyle.eventConfig.boundVisibilityAttribute
+            val isOpen = resolvedStyle.eventConfig.boundVisibilityValue ?: resolveBoundBoolAttr(
+                node = node,
+                attrNames = arrayOf("open", "visible", "isPresented"),
+                default = false,
+            )
             if (!isOpen) return@registerElement
 
             val dismissOnBackPress = node.boolAttribute("dismissOnBackPress", default = true)
@@ -619,7 +785,13 @@ object LayoutViews {
 
             Dialog(
                 onDismissRequest = {
-                    session?.dispatchCustomEvent(node, "dismiss")
+                    if (!isFrozen) {
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, "false", eventName = "dismiss")
+                        } else {
+                            session?.dispatchCustomEvent(node, "dismiss")
+                        }
+                    }
                 },
                 properties = DialogProperties(
                     dismissOnBackPress = dismissOnBackPress,
@@ -639,13 +811,427 @@ object LayoutViews {
         }
     }
 
+    @Composable
+    private fun RenderScrollView(node: FyreNode, modifier: Modifier) {
+        val session = LocalFyreSession.current
+        val reducedMotion = LocalFyreReducedMotion.current
+        val density = LocalDensity.current.density.coerceAtLeast(0.5f)
+        val axis = (node.attributeValue("axis") ?: node.attributeValue("axes") ?: "vertical").trim().lowercase()
+        val scrollEnabled = node.boolAttribute("userScrollEnabled", default = true)
+        val contentPadding = parseDpString(node.attributeValue("contentPadding")) ?: 0.dp
+
+        val verticalState = rememberScrollState()
+        val horizontalState = rememberScrollState()
+
+        val pendingForSelf = session?.store?.pendingScrollCommands?.get(node.id)
+        LaunchedEffect(pendingForSelf?.requestID, reducedMotion) {
+            if (pendingForSelf is FyreScrollCommand.ScrollTo) {
+                val animate = pendingForSelf.animated && !reducedMotion
+                val targetY = (pendingForSelf.y * density).roundToInt().coerceAtLeast(0)
+                val targetX = (pendingForSelf.x * density).roundToInt().coerceAtLeast(0)
+                if (axis != "horizontal") {
+                    if (animate) verticalState.animateScrollTo(targetY) else verticalState.scrollTo(targetY)
+                }
+                if (axis == "horizontal" || axis == "both") {
+                    if (animate) horizontalState.animateScrollTo(targetX) else horizontalState.scrollTo(targetX)
+                }
+                session.store.consumeScrollCommand(node.id, pendingForSelf.requestID)
+            }
+        }
+
+        val items = node.renderableNonTemplateChildren()
+        val childIntoView = session?.store?.pendingScrollCommands?.values?.firstOrNull { cmd ->
+            cmd is FyreScrollCommand.ScrollIntoView && items.any { it.id == cmd.nodeID }
+        }
+        LaunchedEffect(childIntoView?.requestID, reducedMotion) {
+            if (childIntoView != null) {
+                val frame = session.geometry.layoutBox(childIntoView.nodeID)?.frame
+                val animate = childIntoView.animated && !reducedMotion
+                if (frame != null) {
+                    if (axis != "horizontal") {
+                        val py = (frame.y * density).roundToInt().coerceAtLeast(0)
+                        if (animate) verticalState.animateScrollTo(py) else verticalState.scrollTo(py)
+                    } else {
+                        val px = (frame.x * density).roundToInt().coerceAtLeast(0)
+                        if (animate) horizontalState.animateScrollTo(px) else horizontalState.scrollTo(px)
+                    }
+                }
+                session.store.consumeScrollCommand(childIntoView.nodeID, childIntoView.requestID)
+            }
+        }
+
+        LaunchedEffect(verticalState, horizontalState, session, axis) {
+            if (session != null) {
+                snapshotFlow { verticalState.value to horizontalState.value }.collect { (vy, hx) ->
+                    val scrollY = vy / density.toDouble()
+                    val scrollX = hx / density.toDouble()
+                    val viewportH = verticalState.viewportSize / density.toDouble()
+                    val viewportW = horizontalState.viewportSize / density.toDouble()
+                    val contentH = (verticalState.maxValue + verticalState.viewportSize) / density.toDouble()
+                    val contentW = (horizontalState.maxValue + horizontalState.viewportSize) / density.toDouble()
+                    session.geometry.updateScrollMetrics(
+                        nodeID = node.id,
+                        metrics = FyreScrollMetrics(
+                            scrollX = scrollX,
+                            scrollY = scrollY,
+                            contentWidth = maxOf(viewportW, contentW),
+                            contentHeight = maxOf(viewportH, contentH),
+                            viewportWidth = viewportW,
+                            viewportHeight = viewportH,
+                        ),
+                    )
+                }
+            }
+        }
+
+        when (axis) {
+            "horizontal" -> {
+                val hArr = parseHorizontalArrangement(
+                    raw = node.attributeValue("horizontalArrangement"),
+                    spacingAttr = node.attributeValue("spacing"),
+                )
+                val vAlign = parseVerticalAlignment(node.attributeValue("verticalAlignment")) ?: Alignment.Top
+                Row(
+                    modifier = modifier
+                        .horizontalScroll(horizontalState, enabled = scrollEnabled)
+                        .padding(contentPadding),
+                    horizontalArrangement = hArr,
+                    verticalAlignment = vAlign,
+                ) {
+                    CompositionLocalProvider(
+                        LocalFyreRowScope provides this,
+                        LocalFyreColumnScope provides null,
+                        LocalFyreBoxScope provides null,
+                    ) {
+                        RenderChildren(node)
+                    }
+                }
+            }
+
+            "both" -> {
+                val vArr = parseVerticalArrangement(
+                    raw = node.attributeValue("verticalArrangement"),
+                    spacingAttr = node.attributeValue("spacing"),
+                )
+                val hAlign = parseHorizontalAlignment(node.attributeValue("horizontalAlignment")) ?: Alignment.Start
+                Column(
+                    modifier = modifier
+                        .verticalScroll(verticalState, enabled = scrollEnabled)
+                        .horizontalScroll(horizontalState, enabled = scrollEnabled)
+                        .padding(contentPadding),
+                    verticalArrangement = vArr,
+                    horizontalAlignment = hAlign,
+                ) {
+                    CompositionLocalProvider(
+                        LocalFyreColumnScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreBoxScope provides null,
+                    ) {
+                        RenderChildren(node)
+                    }
+                }
+            }
+
+            else -> {
+                val vArr = parseVerticalArrangement(
+                    raw = node.attributeValue("verticalArrangement"),
+                    spacingAttr = node.attributeValue("spacing"),
+                )
+                val hAlign = parseHorizontalAlignment(node.attributeValue("horizontalAlignment")) ?: Alignment.Start
+                Column(
+                    modifier = modifier
+                        .verticalScroll(verticalState, enabled = scrollEnabled)
+                        .padding(contentPadding),
+                    verticalArrangement = vArr,
+                    horizontalAlignment = hAlign,
+                ) {
+                    CompositionLocalProvider(
+                        LocalFyreColumnScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreBoxScope provides null,
+                    ) {
+                        RenderChildren(node)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun RenderNavigationLink(node: FyreNode, modifier: Modifier) {
+        val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val enabled = !node.isDisabled
+        val destination = node.attributeValue("href")
+            ?: node.attributeValue("destination")
+            ?: node.attributeValue("url")
+        val showChevron = node.boolAttribute("showChevron", default = true)
+        val labelSlot = node.templateChild("label")
+        val kids = node.renderableNonTemplateChildren()
+        val hasElementKids = kids.any { it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT }
+        val labelText = node.attributeValue("title") ?: node.attributeValue("label") ?: node.textContent.trim()
+
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .semantics { role = Role.Button }
+                .clickable(enabled = enabled && !isFrozen) {
+                    session?.activate(node)
+                    if (!destination.isNullOrBlank()) {
+                        session?.navigate(destination)
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                when {
+                    labelSlot != null -> NodeView(labelSlot)
+                    hasElementKids -> Column {
+                        for (child in kids) {
+                            key(child.id) { NodeView(child) }
+                        }
+                    }
+
+                    else -> Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (showChevron) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun RenderDisclosureGroup(node: FyreNode, modifier: Modifier) {
+        val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val reducedMotion = LocalFyreReducedMotion.current
+        val enabled = !node.isDisabled
+        val bindingName = extractBindingAttr(node, "isExpanded", "expanded", "open")
+        val serverExpanded = when (val cs = node.controlState) {
+            is FyreControlState.Checked -> cs.isChecked
+            else -> resolveBoundBoolAttr(
+                node = node,
+                attrNames = arrayOf("isExpanded", "expanded", "open"),
+                default = false,
+            )
+        }
+        var localExpanded by remember(node.id) { mutableStateOf(serverExpanded) }
+        LaunchedEffect(serverExpanded, node.serverControlSyncRevision) {
+            localExpanded = serverExpanded
+        }
+
+        val labelSlot = node.templateChild("label")
+        val labelText = node.attributeValue("label") ?: node.attributeValue("title") ?: "Details"
+
+        Column(modifier = modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled && !isFrozen) {
+                        val next = !localExpanded
+                        localExpanded = next
+                        session?.editControl(node, FyreControlState.Checked(next))
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, next.toString())
+                        }
+                    }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (labelSlot != null) {
+                        NodeView(labelSlot)
+                    } else {
+                        Text(
+                            text = labelText,
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (localExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = if (localExpanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (reducedMotion) {
+                if (localExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RenderChildren(node)
+                    }
+                }
+            } else {
+                AnimatedVisibility(
+                    visible = localExpanded,
+                    enter = EnterTransition.None,
+                    exit = ExitTransition.None,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RenderChildren(node)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun RenderContentUnavailableView(node: FyreNode, modifier: Modifier) {
+        val labelSlot = node.templateChild("label")
+        val descriptionSlot = node.templateChild("description")
+        val actionsSlot = node.templateChild("actions")
+        val title = node.attributeValue("title") ?: node.attributeValue("label") ?: node.textContent.trim()
+        val description = node.attributeValue("description") ?: node.attributeValue("subtitle")
+        val iconName = node.attributeValue("icon") ?: node.attributeValue("systemImage")
+
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!iconName.isNullOrBlank()) {
+                RenderMaterialIconByName(
+                    name = iconName,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(44.dp),
+                )
+            }
+            if (labelSlot != null) {
+                NodeView(labelSlot)
+            } else if (title.isNotEmpty()) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (descriptionSlot != null) {
+                NodeView(descriptionSlot)
+            } else if (!description.isNullOrBlank()) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (actionsSlot != null) {
+                Spacer(Modifier.height(4.dp))
+                NodeView(actionsSlot)
+            }
+            val extraKids = node.renderableNonTemplateChildren().filter {
+                it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT
+            }
+            if (extraKids.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                for (child in extraKids) {
+                    key(child.id) { NodeView(child) }
+                }
+            }
+        }
+    }
+
+    private enum class FabSize { STANDARD, SMALL, LARGE }
+
+    @Composable
+    private fun RenderFab(
+        node: FyreNode,
+        modifier: Modifier,
+        resolvedStyle: FyreResolvedStyle,
+        size: FabSize,
+    ) {
+        val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val containerColor = resolvedStyle.containerColor
+            ?: parseColorString(node.attributeValue("containerColor"))
+            ?: FloatingActionButtonDefaults.containerColor
+        val contentColor = resolvedStyle.contentColor
+            ?: parseColorString(node.attributeValue("contentColor"))
+            ?: contentColorFor(containerColor)
+        val defaultShape = when (size) {
+            FabSize.SMALL -> FloatingActionButtonDefaults.smallShape
+            FabSize.LARGE -> FloatingActionButtonDefaults.largeShape
+            FabSize.STANDARD -> FloatingActionButtonDefaults.shape
+        }
+        val shape = resolvedStyle.shape
+            ?: parseShapeString(node.attributeValue("shape"))
+            ?: defaultShape
+        val iconName = node.attributeValue("icon")
+
+        val content: @Composable () -> Unit = {
+            val kids = node.renderableNonTemplateChildren()
+            if (kids.isNotEmpty()) {
+                for (child in kids) {
+                    key(child.id) { NodeView(child) }
+                }
+            } else if (!iconName.isNullOrBlank()) {
+                RenderMaterialIconByName(iconName, contentDescription = node.attributeValue("contentDescription"))
+            }
+        }
+
+        val onClick = { if (!isFrozen) session?.activate(node) }
+        when (size) {
+            FabSize.SMALL -> SmallFloatingActionButton(
+                onClick = onClick,
+                modifier = modifier,
+                shape = shape,
+                containerColor = containerColor,
+                contentColor = contentColor,
+                content = content,
+            )
+
+            FabSize.LARGE -> LargeFloatingActionButton(
+                onClick = onClick,
+                modifier = modifier,
+                shape = shape,
+                containerColor = containerColor,
+                contentColor = contentColor,
+                content = content,
+            )
+
+            FabSize.STANDARD -> FloatingActionButton(
+                onClick = onClick,
+                modifier = modifier,
+                shape = shape,
+                containerColor = containerColor,
+                contentColor = contentColor,
+                content = content,
+            )
+        }
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun RenderTopAppBar(
         node: FyreNode,
         modifier: Modifier,
         resolvedStyle: FyreResolvedStyle,
-        centered: Boolean,
+        variant: TopBarVariant,
     ) {
         val titleSlot = node.templateChild("title")
         val navSlot = node.templateChild("navigationIcon")
@@ -677,16 +1263,32 @@ object LayoutViews {
             }
         }
 
-        if (centered) {
-            CenterAlignedTopAppBar(
+        when (variant) {
+            TopBarVariant.CENTERED -> CenterAlignedTopAppBar(
                 title = titleComposable,
                 modifier = modifier,
                 navigationIcon = navComposable,
                 actions = actionsComposable,
                 colors = colors,
             )
-        } else {
-            TopAppBar(
+
+            TopBarVariant.MEDIUM -> MediumTopAppBar(
+                title = titleComposable,
+                modifier = modifier,
+                navigationIcon = navComposable,
+                actions = actionsComposable,
+                colors = colors,
+            )
+
+            TopBarVariant.LARGE -> LargeTopAppBar(
+                title = titleComposable,
+                modifier = modifier,
+                navigationIcon = navComposable,
+                actions = actionsComposable,
+                colors = colors,
+            )
+
+            TopBarVariant.SMALL -> TopAppBar(
                 title = titleComposable,
                 modifier = modifier,
                 navigationIcon = navComposable,
@@ -694,6 +1296,32 @@ object LayoutViews {
                 colors = colors,
             )
         }
+    }
+
+    internal fun extractBindingAttr(node: FyreNode, vararg attrNames: String): String? {
+        for (name in attrNames) {
+            val raw = node.attributeValue(name)?.trim() ?: continue
+            if (raw.startsWith("$") && raw.length > 1) {
+                return raw.removePrefix("$")
+            }
+        }
+        return null
+    }
+
+    internal fun resolveBoundBoolAttr(
+        node: FyreNode,
+        attrNames: Array<String>,
+        default: Boolean,
+    ): Boolean {
+        for (name in attrNames) {
+            val raw = node.attributeValue(name)?.trim() ?: continue
+            if (raw.startsWith("$") && raw.length > 1) {
+                val binding = raw.removePrefix("$")
+                return node.boolAttribute(binding, default = default)
+            }
+            return node.boolAttribute(name, default = default)
+        }
+        return default
     }
 
     @Composable

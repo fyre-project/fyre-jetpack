@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import dev.fyre.bridge.LocalVMLParser
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.LocalFyreEngine
+import dev.fyre.jetpack.core.LocalFyreReducedMotion
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
 import dev.fyre.jetpack.modifiers.FyreResolvedStyle
@@ -90,9 +91,10 @@ object AnimationViews {
     fun register(registry: FyreElementRegistry) {
         registry.registerElement("AnimatedVisibility") { node, modifier, _ ->
             val visible = node.boolAttribute("visible", default = true)
-            val durationMs = (node.intAttribute("durationMillis") ?: 250).coerceIn(0, 5_000)
-            val enter = parseEnterTransition(node.attributeValue("enter"), durationMs)
-            val exit = parseExitTransition(node.attributeValue("exit"), durationMs)
+            val reducedMotion = LocalFyreReducedMotion.current
+            val durationMs = if (reducedMotion) 0 else (node.intAttribute("durationMillis") ?: 250).coerceIn(0, 5_000)
+            val enter = if (reducedMotion) EnterTransition.None else parseEnterTransition(node.attributeValue("enter"), durationMs)
+            val exit = if (reducedMotion) ExitTransition.None else parseExitTransition(node.attributeValue("exit"), durationMs)
 
             AnimatedVisibility(
                 visible = visible,
@@ -110,7 +112,8 @@ object AnimationViews {
 
         registry.registerElement("Crossfade") { node, modifier, _ ->
             val targetState = node.attributeValue("targetState") ?: ""
-            val durationMs = (node.intAttribute("durationMillis") ?: 250).coerceIn(0, 5_000)
+            val reducedMotion = LocalFyreReducedMotion.current
+            val durationMs = if (reducedMotion) 0 else (node.intAttribute("durationMillis") ?: 250).coerceIn(0, 5_000)
             val kids = node.renderableNonTemplateChildren()
 
             Crossfade(
@@ -142,15 +145,20 @@ object AnimationViews {
 
         registry.registerElement("AnimatedContent") { node, modifier, _ ->
             val targetState = node.attributeValue("targetState") ?: ""
-            val durationMs = (node.intAttribute("durationMillis") ?: 250).coerceIn(0, 5_000)
+            val reducedMotion = LocalFyreReducedMotion.current
+            val durationMs = if (reducedMotion) 0 else (node.intAttribute("durationMillis") ?: 250).coerceIn(0, 5_000)
             val kids = node.renderableNonTemplateChildren()
 
             AnimatedContent(
                 targetState = targetState,
                 modifier = modifier,
                 transitionSpec = {
-                    (fadeIn(tween(durationMs)) + scaleIn(tween(durationMs), initialScale = 0.96f))
-                        .togetherWith(fadeOut(tween(durationMs)))
+                    if (reducedMotion) {
+                        EnterTransition.None.togetherWith(ExitTransition.None)
+                    } else {
+                        (fadeIn(tween(durationMs)) + scaleIn(tween(durationMs), initialScale = 0.96f))
+                            .togetherWith(fadeOut(tween(durationMs)))
+                    }
                 },
                 label = "FyreAnimatedContent-${node.id}",
             ) { stateKey ->
@@ -206,8 +214,9 @@ object AnimationViews {
      */
     @Composable
     fun applySmoothAnimatedAttributes(node: FyreNode, baseModifier: Modifier): Modifier {
-        val durationMs = (node.intAttribute("durationMillis") ?: 300).coerceIn(0, 5_000)
-        val delayMs = (node.intAttribute("delayMillis") ?: 0).coerceIn(0, 5_000)
+        val reducedMotion = LocalFyreReducedMotion.current
+        val durationMs = if (reducedMotion) 0 else (node.intAttribute("durationMillis") ?: 300).coerceIn(0, 5_000)
+        val delayMs = if (reducedMotion) 0 else (node.intAttribute("delayMillis") ?: 0).coerceIn(0, 5_000)
         val specConfig = parseAnimationSpecConfig(
             raw = node.attributeValue("animationSpec"),
             durationMillis = durationMs,
@@ -228,13 +237,13 @@ object AnimationViews {
         val targetPaddingDp = parseDpString(node.attributeValue("padding"))?.value?.coerceAtLeast(0f)
         val targetColor = parseColorString(node.attributeValue("backgroundColor") ?: node.attributeValue("color"))
 
-        val animOffsetX = rememberAnimatedFloat(targetValue = targetOffsetX, specConfig = specConfig)
-        val animOffsetY = rememberAnimatedFloat(targetValue = targetOffsetY, specConfig = specConfig)
-        val animScale = rememberAnimatedFloat(targetValue = targetScale, specConfig = specConfig)
-        val animRotationZ = rememberAnimatedFloat(targetValue = targetRotationZ, specConfig = specConfig)
-        val animRotationY = rememberAnimatedFloat(targetValue = targetRotationY, specConfig = specConfig)
-        val animAlpha = rememberAnimatedFloat(targetValue = targetAlpha, specConfig = specConfig)
-        val animCornerRadius = rememberAnimatedFloat(targetValue = targetCornerRadiusDp ?: 0f, specConfig = specConfig)
+        val animOffsetX = rememberAnimatedFloat(targetValue = targetOffsetX, specConfig = specConfig, reducedMotion = reducedMotion)
+        val animOffsetY = rememberAnimatedFloat(targetValue = targetOffsetY, specConfig = specConfig, reducedMotion = reducedMotion)
+        val animScale = rememberAnimatedFloat(targetValue = targetScale, specConfig = specConfig, reducedMotion = reducedMotion)
+        val animRotationZ = rememberAnimatedFloat(targetValue = targetRotationZ, specConfig = specConfig, reducedMotion = reducedMotion)
+        val animRotationY = rememberAnimatedFloat(targetValue = targetRotationY, specConfig = specConfig, reducedMotion = reducedMotion)
+        val animAlpha = rememberAnimatedFloat(targetValue = targetAlpha, specConfig = specConfig, reducedMotion = reducedMotion)
+        val animCornerRadius = rememberAnimatedFloat(targetValue = targetCornerRadiusDp ?: 0f, specConfig = specConfig, reducedMotion = reducedMotion)
         val hasCornerRadius = targetCornerRadiusDp != null
 
         var mod = Modifier
@@ -255,17 +264,17 @@ object AnimationViews {
             .then(baseModifier)
 
         if (targetWidthDp != null) {
-            val animWidth = rememberAnimatedFloat(targetValue = targetWidthDp, specConfig = specConfig)
+            val animWidth = rememberAnimatedFloat(targetValue = targetWidthDp, specConfig = specConfig, reducedMotion = reducedMotion)
             mod = mod.width(animWidth.value.coerceAtLeast(0f).dp)
         }
 
         if (targetHeightDp != null) {
-            val animHeight = rememberAnimatedFloat(targetValue = targetHeightDp, specConfig = specConfig)
+            val animHeight = rememberAnimatedFloat(targetValue = targetHeightDp, specConfig = specConfig, reducedMotion = reducedMotion)
             mod = mod.height(animHeight.value.coerceAtLeast(0f).dp)
         }
 
         if (targetColor != null) {
-            val animColor = rememberAnimatedColor(targetValue = targetColor, specConfig = specConfig)
+            val animColor = rememberAnimatedColor(targetValue = targetColor, specConfig = specConfig, reducedMotion = reducedMotion)
             val bgShape = if (hasCornerRadius) {
                 RoundedCornerShape(animCornerRadius.value.coerceAtLeast(0f).dp)
             } else {
@@ -275,7 +284,7 @@ object AnimationViews {
         }
 
         if (targetPaddingDp != null) {
-            val animPadding = rememberAnimatedFloat(targetValue = targetPaddingDp, specConfig = specConfig)
+            val animPadding = rememberAnimatedFloat(targetValue = targetPaddingDp, specConfig = specConfig, reducedMotion = reducedMotion)
             mod = mod.padding(animPadding.value.coerceAtLeast(0f).dp)
         }
 
@@ -287,6 +296,7 @@ object AnimationViews {
         node: FyreNode,
         modifier: Modifier,
     ) {
+        val reducedMotion = LocalFyreReducedMotion.current
         val trigger = node.attributeValue("trigger") ?: ""
         val durationMs = (node.intAttribute("durationMillis") ?: 900).coerceIn(100, 5_000)
         val preset = (node.attributeValue("preset") ?: "bounce").trim().lowercase()
@@ -300,7 +310,7 @@ object AnimationViews {
 
         var lastSeenTrigger by remember(node.id) { mutableStateOf(trigger) }
 
-        LaunchedEffect(trigger) {
+        LaunchedEffect(trigger, reducedMotion) {
             if (trigger == lastSeenTrigger) return@LaunchedEffect
             lastSeenTrigger = trigger
 
@@ -310,6 +320,8 @@ object AnimationViews {
             scaleY.snapTo(1f)
             rotationZ.snapTo(0f)
             rotationY.snapTo(0f)
+
+            if (reducedMotion) return@LaunchedEffect
 
             coroutineScope {
                 when (preset) {
@@ -459,8 +471,9 @@ object AnimationViews {
         node: FyreNode,
         modifier: Modifier,
     ) {
+        val reducedMotion = LocalFyreReducedMotion.current
         val mode = (node.attributeValue("mode") ?: "pulse").trim().lowercase()
-        val playing = node.boolAttribute("playing", default = true)
+        val playing = node.boolAttribute("playing", default = true) && !reducedMotion
         val durationMs = (node.intAttribute("durationMillis") ?: 1_600).coerceIn(200, 10_000)
 
         val phaseState: State<Float> = if (playing) {
@@ -480,7 +493,7 @@ object AnimationViews {
 
         val activeWeightState = animateFloatAsState(
             targetValue = if (playing) 1f else 0f,
-            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            animationSpec = tween(durationMillis = if (reducedMotion) 0 else 240, easing = FastOutSlowInEasing),
             label = "FyrePhaseWeight-${node.id}",
         )
 
@@ -539,10 +552,11 @@ object AnimationViews {
     ) {
         val engine = LocalFyreEngine.current
         val session = LocalFyreSession.current
+        val reducedMotion = LocalFyreReducedMotion.current
         val fontRevision = engine?.fontRegistry?.fontRevision ?: 0L
 
         val displayValue = node.attributeValue("value") ?: node.textContent
-        val durationMs = (node.intAttribute("durationMillis") ?: 240).coerceIn(0, 5_000)
+        val durationMs = if (reducedMotion) 0 else (node.intAttribute("durationMillis") ?: 240).coerceIn(0, 5_000)
 
         val overrides = resolvedStyle.textStyle
         val fontSize = overrides.fontSize
@@ -575,27 +589,31 @@ object AnimationViews {
             targetState = displayValue,
             modifier = modifier,
             transitionSpec = {
-                val oldNum = extractNumericValue(initialState)
-                val newNum = extractNumericValue(targetState)
-                val isIncrement = if (oldNum != null && newNum != null) {
-                    newNum >= oldNum
+                if (reducedMotion) {
+                    EnterTransition.None.togetherWith(ExitTransition.None).using(SizeTransform(clip = false))
                 } else {
-                    targetState >= initialState
+                    val oldNum = extractNumericValue(initialState)
+                    val newNum = extractNumericValue(targetState)
+                    val isIncrement = if (oldNum != null && newNum != null) {
+                        newNum >= oldNum
+                    } else {
+                        targetState >= initialState
+                    }
+                    val slideSpec = tween<IntOffset>(durationMillis = durationMs)
+                    val fadeSpec = tween<Float>(durationMillis = durationMs)
+                    val contentTransform = if (isIncrement) {
+                        (slideInVertically(animationSpec = slideSpec) { height -> height } + fadeIn(animationSpec = fadeSpec))
+                            .togetherWith(
+                                slideOutVertically(animationSpec = slideSpec) { height -> -height } + fadeOut(animationSpec = fadeSpec),
+                            )
+                    } else {
+                        (slideInVertically(animationSpec = slideSpec) { height -> -height } + fadeIn(animationSpec = fadeSpec))
+                            .togetherWith(
+                                slideOutVertically(animationSpec = slideSpec) { height -> height } + fadeOut(animationSpec = fadeSpec),
+                            )
+                    }
+                    contentTransform.using(SizeTransform(clip = false))
                 }
-                val slideSpec = tween<IntOffset>(durationMillis = durationMs)
-                val fadeSpec = tween<Float>(durationMillis = durationMs)
-                val contentTransform = if (isIncrement) {
-                    (slideInVertically(animationSpec = slideSpec) { height -> height } + fadeIn(animationSpec = fadeSpec))
-                        .togetherWith(
-                            slideOutVertically(animationSpec = slideSpec) { height -> -height } + fadeOut(animationSpec = fadeSpec),
-                        )
-                } else {
-                    (slideInVertically(animationSpec = slideSpec) { height -> -height } + fadeIn(animationSpec = fadeSpec))
-                        .togetherWith(
-                            slideOutVertically(animationSpec = slideSpec) { height -> height } + fadeOut(animationSpec = fadeSpec),
-                        )
-                }
-                contentTransform.using(SizeTransform(clip = false))
             },
             label = "FyreAnimatedCounter-${node.id}",
         ) { targetText ->
@@ -615,17 +633,22 @@ object AnimationViews {
     private fun rememberAnimatedFloat(
         targetValue: Float,
         specConfig: FyreAnimationSpecConfig,
+        reducedMotion: Boolean = false,
     ): State<Float> {
         val animatable = remember { Animatable(targetValue) }
-        LaunchedEffect(targetValue, specConfig) {
+        LaunchedEffect(targetValue, specConfig, reducedMotion) {
             if (animatable.targetValue != targetValue || animatable.value != targetValue) {
-                if (specConfig.isSpring && specConfig.delayMillis > 0) {
-                    delay(specConfig.delayMillis.toLong())
+                if (reducedMotion) {
+                    animatable.snapTo(targetValue)
+                } else {
+                    if (specConfig.isSpring && specConfig.delayMillis > 0) {
+                        delay(specConfig.delayMillis.toLong())
+                    }
+                    animatable.animateTo(
+                        targetValue = targetValue,
+                        animationSpec = specConfig.toFloatSpec(),
+                    )
                 }
-                animatable.animateTo(
-                    targetValue = targetValue,
-                    animationSpec = specConfig.toFloatSpec(),
-                )
             }
         }
         return animatable.asState()
@@ -635,17 +658,22 @@ object AnimationViews {
     private fun rememberAnimatedColor(
         targetValue: Color,
         specConfig: FyreAnimationSpecConfig,
+        reducedMotion: Boolean = false,
     ): State<Color> {
         val animatable = remember { ColorAnimatable(targetValue) }
-        LaunchedEffect(targetValue, specConfig) {
+        LaunchedEffect(targetValue, specConfig, reducedMotion) {
             if (animatable.targetValue != targetValue || animatable.value != targetValue) {
-                if (specConfig.isSpring && specConfig.delayMillis > 0) {
-                    delay(specConfig.delayMillis.toLong())
+                if (reducedMotion) {
+                    animatable.snapTo(targetValue)
+                } else {
+                    if (specConfig.isSpring && specConfig.delayMillis > 0) {
+                        delay(specConfig.delayMillis.toLong())
+                    }
+                    animatable.animateTo(
+                        targetValue = targetValue,
+                        animationSpec = specConfig.toColorSpec(),
+                    )
                 }
-                animatable.animateTo(
-                    targetValue = targetValue,
-                    animationSpec = specConfig.toColorSpec(),
-                )
             }
         }
         return animatable.asState()

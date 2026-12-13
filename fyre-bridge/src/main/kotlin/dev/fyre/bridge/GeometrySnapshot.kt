@@ -231,24 +231,40 @@ class GeometrySnapshot : Closeable {
         val sanitizedWidth = maxOf(0.0, metrics.width)
         val sanitizedHeight = maxOf(0.0, metrics.height)
         val sanitizedScale = if (metrics.scale > 0.0) metrics.scale else 1.0
+        val sanitizedHz = if (metrics.refreshRateHz.isFinite() && metrics.refreshRateHz > 0.0) {
+            metrics.refreshRateHz
+        } else {
+            60.0
+        }
         lifecycleLock.read {
             val h = handleHolder.get()
             if (h == 0L) return
-            NativeCraneMock.nativeGeometryUpdateViewport(h, sanitizedWidth, sanitizedHeight, sanitizedScale, 60.0)
+            NativeCraneMock.nativeGeometryUpdateViewport(
+                h,
+                sanitizedWidth,
+                sanitizedHeight,
+                sanitizedScale,
+                sanitizedHz,
+            )
         }
     }
 
     fun viewport(): FyreViewportMetrics = lifecycleLock.read {
         val h = handleHolder.get()
-        if (h == 0L) return FyreViewportMetrics(0.0, 0.0, 1.0)
+        if (h == 0L) return FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)
         val bytes = NativeCraneMock.nativeGeometryGetViewport(h)
-            ?: return FyreViewportMetrics(0.0, 0.0, 1.0)
-        if (bytes.size < 32) return FyreViewportMetrics(0.0, 0.0, 1.0)
+            ?: return FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)
+        if (bytes.size < 32) return FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val w = bb.double
+        val hgt = bb.double
+        val scale = bb.double
+        val hz = bb.double.let { if (it.isFinite() && it > 0.0) it else 60.0 }
         FyreViewportMetrics(
-            width = bb.double,
-            height = bb.double,
-            scale = bb.double,
+            width = w,
+            height = hgt,
+            scale = scale,
+            refreshRateHz = hz,
         )
     }
 

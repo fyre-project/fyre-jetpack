@@ -21,6 +21,10 @@ enum class FyreDiagnosticCategory {
     LIFECYCLE,
     BRIDGE,
     CONSOLE,
+    EVENT,
+    NAVIGATION,
+    ENVIRONMENT,
+    VIEW,
 }
 
 /** Standard browser-grade diagnostic codes emitted by `:fyre-jetpack`. */
@@ -38,6 +42,12 @@ object FyreDiagnosticCode {
     const val CONSOLE_ERROR = "FYRE-CONSOLE-001"
     const val BRIDGE_ERROR = "FYRE-BRIDGE-001"
     const val LIFECYCLE_WARNING = "FYRE-LIFECYCLE-001"
+    const val INVALID_EVENT_PAYLOAD = "FYRE-EVT-001"
+    const val EVENT_DISPATCH_DROPPED = "FYRE-EVT-002"
+    const val NAVIGATION_MODAL_STALL = "FYRE-NAV-001"
+    const val NAVIGATION_STACK_DESYNC = "FYRE-NAV-002"
+    const val NAVIGATION_FAILURE = "FYRE-NAV-003"
+    const val MISSING_ENVIRONMENT = "FYRE-ENV-001"
 }
 
 /** Structured diagnostic record surfaced to logs, DevTools, and debug overlays. */
@@ -280,6 +290,94 @@ object FyreDiagnostics {
         category = FyreDiagnosticCategory.CONSOLE,
         code = FyreDiagnosticCode.CONSOLE_ERROR,
         message = message,
+    )
+
+    fun missingTemplateSlot(
+        slotName: String,
+        tagName: String? = null,
+        nodeID: FyreNodeID? = null,
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.WARNING,
+        category = FyreDiagnosticCategory.TAG,
+        code = FyreDiagnosticCode.MISSING_TEMPLATE_SLOT,
+        message = "Referenced template slot ':$slotName' was not found on <${tagName ?: "element"}>.",
+        hint = "Add a direct child carrying template=\"$slotName\".",
+        tagName = tagName,
+        nodeID = nodeID,
+    )
+
+    fun modifierOrderViolation(
+        modifierName: String,
+        detail: String,
+        hint: String? = null,
+        tagName: String? = null,
+        nodeID: FyreNodeID? = null,
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.WARNING,
+        category = FyreDiagnosticCategory.MODIFIER,
+        code = FyreDiagnosticCode.MODIFIER_ORDER_VIOLATION,
+        message = "Modifier context/order violation for '$modifierName': $detail",
+        hint = hint,
+        tagName = tagName,
+        nodeID = nodeID,
+    )
+
+    fun invalidEventPayload(
+        eventName: String,
+        detail: String,
+        tagName: String? = null,
+        nodeID: FyreNodeID? = null,
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.ERROR,
+        category = FyreDiagnosticCategory.EVENT,
+        code = FyreDiagnosticCode.INVALID_EVENT_PAYLOAD,
+        message = "Invalid JSON payload for event '$eventName': $detail",
+        hint = "Pass valid UTF-8 JSON (or finite primitive/map/list values) as event detail.",
+        tagName = tagName,
+        nodeID = nodeID,
+    )
+
+    fun eventDispatchDropped(
+        eventName: String,
+        reason: String,
+        tagName: String? = null,
+        nodeID: FyreNodeID? = null,
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.WARNING,
+        category = FyreDiagnosticCategory.EVENT,
+        code = FyreDiagnosticCode.EVENT_DISPATCH_DROPPED,
+        message = "Event '$eventName' dropped: $reason",
+        tagName = tagName,
+        nodeID = nodeID,
+    )
+
+    fun missingEnvironment(
+        requirement: String,
+        hint: String? = null,
+        tagName: String? = null,
+        nodeID: FyreNodeID? = null,
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.WARNING,
+        category = FyreDiagnosticCategory.ENVIRONMENT,
+        code = FyreDiagnosticCode.MISSING_ENVIRONMENT,
+        message = "Missing Compose environment requirement: $requirement",
+        hint = hint,
+        tagName = tagName,
+        nodeID = nodeID,
+    )
+
+    fun viewBuildError(
+        detail: String,
+        tagName: String? = null,
+        nodeID: FyreNodeID? = null,
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.ERROR,
+        category = FyreDiagnosticCategory.VIEW,
+        code = FyreDiagnosticCode.VIEW_BUILD_ERROR,
+        message = "View preparation failed for <${tagName ?: "element"}>: $detail",
+        hint = "Falling back to rendering children transparently so sibling views stay interactive.",
+        tagName = tagName,
+        nodeID = nodeID,
     )
 
     private fun logToAndroid(entry: FyreDebugDiagnostic) {

@@ -1,12 +1,31 @@
 package dev.fyre.jetpack.views
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -14,22 +33,34 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MultiChoiceSegmentedButtonRow
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.RangeSliderState
 import androidx.compose.material3.SecureTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.SuggestionChip
@@ -38,6 +69,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldLabelScope
+import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,14 +81,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.fyre.bridge.FyreControlState
+import dev.fyre.bridge.FyreIMEPhase
 import dev.fyre.bridge.LocalVMLParser
 import dev.fyre.jetpack.core.FyreDiagnostics
 import dev.fyre.jetpack.core.FyreNode
+import dev.fyre.jetpack.core.LocalFyreIsFrozenSnapshot
 import dev.fyre.jetpack.core.LocalFyreLifecycleContext
+import dev.fyre.jetpack.core.LocalFyreOnSubmit
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
 import dev.fyre.jetpack.modifiers.FyreResolvedStyle
@@ -63,15 +103,20 @@ import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseColorString
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseDpString
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseShapeString
 import dev.fyre.jetpack.registry.FyreElementRegistry
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Interactive Material 3 buttons, form controls, chips, indicators, badges, and menus. */
+/** Interactive Material 3 buttons, form controls, pickers, chips, indicators, badges, and menus. */
 object ControlViews {
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
     fun register(registry: FyreElementRegistry) {
         // ============================================================
-        // BUTTONS (6)
+        // BUTTONS (8)
         // ============================================================
         registry.registerElement("Button") { node, modifier, resolvedStyle ->
             RenderMaterialButton(node, modifier, resolvedStyle, ButtonKind.FILLED)
@@ -89,30 +134,13 @@ object ControlViews {
             RenderMaterialButton(node, modifier, resolvedStyle, ButtonKind.ELEVATED)
         }
         registry.registerElement("IconButton") { node, modifier, _ ->
-            val session = LocalFyreSession.current
-            val lifecycle = LocalFyreLifecycleContext.current
-            val enabled = !node.isDisabled
-            val iconName = node.attributeValue("icon")
-            IconButton(
-                onClick = {
-                    val handled = lifecycle.handleButtonAction(node.attributeValue("action"))
-                    if (!handled) session?.activate(node)
-                },
-                modifier = modifier,
-                enabled = enabled,
-            ) {
-                val kids = node.renderableNonTemplateChildren()
-                if (kids.isNotEmpty()) {
-                    for (child in kids) {
-                        key(child.id) { NodeView(child) }
-                    }
-                } else if (!iconName.isNullOrBlank()) {
-                    RenderMaterialIconByName(
-                        name = iconName,
-                        contentDescription = node.attributeValue("contentDescription"),
-                    )
-                }
-            }
+            RenderIconButton(node, modifier, IconButtonKind.STANDARD)
+        }
+        registry.registerElement("FilledIconButton") { node, modifier, _ ->
+            RenderIconButton(node, modifier, IconButtonKind.FILLED)
+        }
+        registry.registerElement("OutlinedIconButton") { node, modifier, _ ->
+            RenderIconButton(node, modifier, IconButtonKind.OUTLINED)
         }
 
         // ============================================================
@@ -126,16 +154,23 @@ object ControlViews {
         }
 
         // ============================================================
-        // TOGGLES & SELECTION (3)
+        // TOGGLES, PICKERS & SELECTION (10)
         // ============================================================
         registry.registerElement("Switch") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = LayoutViews.extractBindingAttr(node, "checked", "isOn", "selected")
             val checked = resolveCheckedState(node)
             val enabled = !node.isDisabled
             Switch(
                 checked = checked,
                 onCheckedChange = { newValue ->
-                    session?.editControl(node, FyreControlState.Checked(newValue))
+                    if (!isFrozen) {
+                        session?.editControl(node, FyreControlState.Checked(newValue))
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, newValue.toString())
+                        }
+                    }
                 },
                 modifier = modifier,
                 enabled = enabled,
@@ -144,15 +179,23 @@ object ControlViews {
 
         registry.registerElement("Checkbox") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = LayoutViews.extractBindingAttr(node, "checked", "selected", "isOn")
             val checked = resolveCheckedState(node)
             val enabled = !node.isDisabled
+            val onChange: (Boolean) -> Unit = { newValue ->
+                if (!isFrozen) {
+                    session?.editControl(node, FyreControlState.Checked(newValue))
+                    if (bindingName != null) {
+                        session?.applyLocalBindingMutation(node, bindingName, newValue.toString())
+                    }
+                }
+            }
             val kids = node.renderableNonTemplateChildren()
             if (kids.isEmpty()) {
                 Checkbox(
                     checked = checked,
-                    onCheckedChange = { newValue ->
-                        session?.editControl(node, FyreControlState.Checked(newValue))
-                    },
+                    onCheckedChange = onChange,
                     modifier = modifier,
                     enabled = enabled,
                 )
@@ -164,9 +207,7 @@ object ControlViews {
                 ) {
                     Checkbox(
                         checked = checked,
-                        onCheckedChange = { newValue ->
-                            session?.editControl(node, FyreControlState.Checked(newValue))
-                        },
+                        onCheckedChange = onChange,
                         enabled = enabled,
                     )
                     for (child in kids) {
@@ -176,26 +217,100 @@ object ControlViews {
             }
         }
 
-        registry.registerElement("RadioButton") { node, modifier, _ ->
+        registry.registerElement("TriStateCheckbox") { node, modifier, _ ->
             val session = LocalFyreSession.current
-            val selected = resolveCheckedState(node)
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
             val enabled = !node.isDisabled
-            RadioButton(
-                selected = selected,
+            val rawState = node.attributeValue("state")?.trim()?.lowercase()
+            val toggleState = when (rawState) {
+                "on", "true" -> ToggleableState.On
+                "indeterminate", "mixed" -> ToggleableState.Indeterminate
+                "off", "false" -> ToggleableState.Off
+                else -> if (resolveCheckedState(node)) ToggleableState.On else ToggleableState.Off
+            }
+            TriStateCheckbox(
+                state = toggleState,
                 onClick = {
-                    session?.editControl(node, FyreControlState.Checked(true))
-                    session?.activate(node)
+                    if (!isFrozen) {
+                        val nextChecked = toggleState != ToggleableState.On
+                        val nextName = if (nextChecked) "on" else "off"
+                        session?.editControl(node, FyreControlState.Checked(nextChecked))
+                        session?.dispatchAttributeMutation(node, "state", nextName)
+                    }
                 },
                 modifier = modifier,
                 enabled = enabled,
             )
         }
 
-        // ============================================================
-        // SLIDER (1)
-        // ============================================================
+        registry.registerElement("RadioButton") { node, modifier, _ ->
+            val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = LayoutViews.extractBindingAttr(node, "selected", "checked")
+            val selected = resolveCheckedState(node)
+            val enabled = !node.isDisabled
+            RadioButton(
+                selected = selected,
+                onClick = {
+                    if (!isFrozen) {
+                        session?.editControl(node, FyreControlState.Checked(true))
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, "true")
+                        }
+                        session?.activate(node)
+                    }
+                },
+                modifier = modifier,
+                enabled = enabled,
+            )
+        }
+
         registry.registerElement("Slider") { node, modifier, _ ->
             RenderSliderControl(node = node, modifier = modifier)
+        }
+
+        registry.registerElement("RangeSlider") { node, modifier, _ ->
+            RenderRangeSliderControl(node = node, modifier = modifier)
+        }
+
+        registry.registerElement("Stepper") { node, modifier, _ ->
+            RenderStepperControl(node = node, modifier = modifier)
+        }
+
+        registry.registerElement("DatePicker") { node, modifier, _ ->
+            RenderDatePickerControl(node = node, modifier = modifier)
+        }
+
+        registry.registerElement("ColorPicker") { node, modifier, _ ->
+            RenderColorPickerControl(node = node, modifier = modifier)
+        }
+
+        registry.registerElement("SingleChoiceSegmentedButtonRow") { node, modifier, _ ->
+            RenderSegmentedButtonRow(node = node, modifier = modifier, multiChoice = false)
+        }
+
+        registry.registerElement("MultiChoiceSegmentedButtonRow") { node, modifier, _ ->
+            RenderSegmentedButtonRow(node = node, modifier = modifier, multiChoice = true)
+        }
+
+        registry.registerElement("SegmentedButton") { node, modifier, _ ->
+            // Fallback rendering if used outside a SegmentedButtonRow container.
+            val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val selected = resolveCheckedState(node)
+            val labelText = node.attributeValue("label") ?: node.attributeValue("text") ?: node.textContent.trim()
+            FilterChip(
+                selected = selected,
+                onClick = {
+                    if (!isFrozen) {
+                        session?.editControl(node, FyreControlState.Checked(!selected))
+                        session?.activate(node)
+                    }
+                },
+                label = { Text(labelText) },
+                modifier = modifier,
+                enabled = !node.isDisabled,
+            )
         }
 
         // ============================================================
@@ -203,6 +318,8 @@ object ControlViews {
         // ============================================================
         registry.registerElement("FilterChip") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = LayoutViews.extractBindingAttr(node, "selected", "checked")
             val selected = resolveCheckedState(node)
             val enabled = !node.isDisabled
             val labelSlot = node.templateChild("label")
@@ -213,8 +330,14 @@ object ControlViews {
             FilterChip(
                 selected = selected,
                 onClick = {
-                    session?.editControl(node, FyreControlState.Checked(!selected))
-                    session?.activate(node)
+                    if (!isFrozen) {
+                        val next = !selected
+                        session?.editControl(node, FyreControlState.Checked(next))
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, next.toString())
+                        }
+                        session?.activate(node)
+                    }
                 },
                 label = { if (labelSlot != null) NodeView(labelSlot) else Text(labelText) },
                 modifier = modifier,
@@ -226,6 +349,7 @@ object ControlViews {
 
         registry.registerElement("AssistChip") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
             val enabled = !node.isDisabled
             val labelSlot = node.templateChild("label")
             val leadingSlot = node.templateChild("leadingIcon")
@@ -233,7 +357,7 @@ object ControlViews {
             val labelText = node.attributeValue("label") ?: node.textContent.trim()
 
             AssistChip(
-                onClick = { session?.activate(node) },
+                onClick = { if (!isFrozen) session?.activate(node) },
                 label = { if (labelSlot != null) NodeView(labelSlot) else Text(labelText) },
                 modifier = modifier,
                 enabled = enabled,
@@ -244,6 +368,8 @@ object ControlViews {
 
         registry.registerElement("InputChip") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = LayoutViews.extractBindingAttr(node, "selected", "checked")
             val selected = resolveCheckedState(node)
             val enabled = !node.isDisabled
             val labelSlot = node.templateChild("label")
@@ -254,8 +380,14 @@ object ControlViews {
             InputChip(
                 selected = selected,
                 onClick = {
-                    session?.editControl(node, FyreControlState.Checked(!selected))
-                    session?.activate(node)
+                    if (!isFrozen) {
+                        val next = !selected
+                        session?.editControl(node, FyreControlState.Checked(next))
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, next.toString())
+                        }
+                        session?.activate(node)
+                    }
                 },
                 label = { if (labelSlot != null) NodeView(labelSlot) else Text(labelText) },
                 modifier = modifier,
@@ -267,13 +399,14 @@ object ControlViews {
 
         registry.registerElement("SuggestionChip") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
             val enabled = !node.isDisabled
             val labelSlot = node.templateChild("label")
             val iconSlot = node.templateChild("icon")
             val labelText = node.attributeValue("label") ?: node.textContent.trim()
 
             SuggestionChip(
-                onClick = { session?.activate(node) },
+                onClick = { if (!isFrozen) session?.activate(node) },
                 label = { if (labelSlot != null) NodeView(labelSlot) else Text(labelText) },
                 modifier = modifier,
                 enabled = enabled,
@@ -396,17 +529,29 @@ object ControlViews {
 
         registry.registerElement("DropdownMenu") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
+            val bindingName = LayoutViews.extractBindingAttr(node, "open", "expanded")
             val attrName = if (node.attributes.containsKey("open")) "open" else "expanded"
-            val expanded = node.boolAttribute(attrName, default = false)
+            val expanded = LayoutViews.resolveBoundBoolAttr(
+                node = node,
+                attrNames = arrayOf("open", "expanded"),
+                default = false,
+            )
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = {
-                    session?.dispatchAttributeMutation(
-                        node = node,
-                        name = attrName,
-                        value = "false",
-                        eventName = "dismiss",
-                    )
+                    if (!isFrozen) {
+                        if (bindingName != null) {
+                            session?.applyLocalBindingMutation(node, bindingName, "false", eventName = "dismiss")
+                        } else {
+                            session?.dispatchAttributeMutation(
+                                node = node,
+                                name = attrName,
+                                value = "false",
+                                eventName = "dismiss",
+                            )
+                        }
+                    }
                 },
                 modifier = modifier,
             ) {
@@ -418,6 +563,7 @@ object ControlViews {
 
         registry.registerElement("DropdownMenuItem") { node, modifier, _ ->
             val session = LocalFyreSession.current
+            val isFrozen = LocalFyreIsFrozenSnapshot.current
             val enabled = !node.isDisabled
             val textSlot = node.templateChild("text")
             val leadingSlot = node.templateChild("leadingIcon")
@@ -426,7 +572,7 @@ object ControlViews {
 
             DropdownMenuItem(
                 text = { if (textSlot != null) NodeView(textSlot) else Text(labelText) },
-                onClick = { session?.activate(node) },
+                onClick = { if (!isFrozen) session?.activate(node) },
                 modifier = modifier,
                 leadingIcon = leadingSlot?.let { slot -> { NodeView(slot) } },
                 trailingIcon = trailingSlot?.let { slot -> { NodeView(slot) } },
@@ -436,6 +582,63 @@ object ControlViews {
     }
 
     private enum class ButtonKind { FILLED, TONAL, OUTLINED, TEXT, ELEVATED }
+    private enum class IconButtonKind { STANDARD, FILLED, OUTLINED }
+
+    @Composable
+    private fun RenderIconButton(
+        node: FyreNode,
+        modifier: Modifier,
+        kind: IconButtonKind,
+    ) {
+        val session = LocalFyreSession.current
+        val lifecycle = LocalFyreLifecycleContext.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val enabled = !node.isDisabled
+        val iconName = node.attributeValue("icon")
+
+        val onClick: () -> Unit = {
+            if (!isFrozen) {
+                val handled = lifecycle.handleButtonAction(node.attributeValue("action"))
+                if (!handled) session?.activate(node)
+            }
+        }
+        val content: @Composable () -> Unit = {
+            val kids = node.renderableNonTemplateChildren()
+            if (kids.isNotEmpty()) {
+                for (child in kids) {
+                    key(child.id) { NodeView(child) }
+                }
+            } else if (!iconName.isNullOrBlank()) {
+                RenderMaterialIconByName(
+                    name = iconName,
+                    contentDescription = node.attributeValue("contentDescription"),
+                )
+            }
+        }
+
+        when (kind) {
+            IconButtonKind.FILLED -> FilledIconButton(
+                onClick = onClick,
+                modifier = modifier,
+                enabled = enabled,
+                content = content,
+            )
+
+            IconButtonKind.OUTLINED -> OutlinedIconButton(
+                onClick = onClick,
+                modifier = modifier,
+                enabled = enabled,
+                content = content,
+            )
+
+            IconButtonKind.STANDARD -> IconButton(
+                onClick = onClick,
+                modifier = modifier,
+                enabled = enabled,
+                content = content,
+            )
+        }
+    }
 
     @Composable
     private fun RenderMaterialButton(
@@ -446,6 +649,7 @@ object ControlViews {
     ) {
         val session = LocalFyreSession.current
         val lifecycle = LocalFyreLifecycleContext.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
         val enabled = !node.isDisabled
         val containerColor = resolvedStyle.containerColor
             ?: parseColorString(node.attributeValue("containerColor"))
@@ -458,9 +662,11 @@ object ControlViews {
             ?: ButtonDefaults.shape
 
         val onClick: () -> Unit = {
-            val handled = lifecycle.handleButtonAction(node.attributeValue("action"))
-            if (!handled) {
-                session?.activate(node)
+            if (!isFrozen) {
+                val handled = lifecycle.handleButtonAction(node.attributeValue("action"))
+                if (!handled) {
+                    session?.activate(node)
+                }
             }
         }
 
@@ -549,9 +755,16 @@ object ControlViews {
         outlined: Boolean,
     ) {
         val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val onSubmit = LocalFyreOnSubmit.current
+        val bindingName = LayoutViews.extractBindingAttr(node, "value", "text")
         val serverText = when (val cs = node.controlState) {
             is FyreControlState.Text -> cs.value
-            else -> node.attributeValue("value") ?: node.attributeValue("text") ?: ""
+            else -> if (bindingName != null) {
+                node.attributeValue(bindingName) ?: ""
+            } else {
+                node.attributeValue("value") ?: node.attributeValue("text") ?: ""
+            }
         }
         val syncRev = node.serverControlSyncRevision
 
@@ -565,12 +778,46 @@ object ControlViews {
             }
         }
 
-        LaunchedEffect(node.id, textFieldState, session) {
+        LaunchedEffect(node.id, textFieldState, session, isFrozen, bindingName) {
             snapshotFlow { textFieldState.text.toString() }.collect { updated ->
-                if (updated != lastDispatchedText) {
+                if (!isFrozen && updated != lastDispatchedText) {
                     lastDispatchedText = updated
                     session?.editControl(node, FyreControlState.Text(value = updated))
+                    if (bindingName != null) {
+                        session?.applyLocalBindingMutation(node, bindingName, updated)
+                    }
                 }
+            }
+        }
+
+        // Wire IME composition phases (START / UPDATE / END) to Crane bridge.
+        LaunchedEffect(node.id, textFieldState, session, isFrozen) {
+            var previousComposition: TextRange? = null
+            snapshotFlow { textFieldState.composition }.collect { current ->
+                if (isFrozen || session == null) {
+                    previousComposition = current
+                    return@collect
+                }
+                val textStr = textFieldState.text.toString()
+                fun sliceFor(range: TextRange): String {
+                    val start = range.min.coerceIn(0, textStr.length)
+                    val end = range.max.coerceIn(start, textStr.length)
+                    return textStr.substring(start, end)
+                }
+                when {
+                    previousComposition == null && current != null -> {
+                        session.dispatchIME(node, FyreIMEPhase.START, sliceFor(current))
+                    }
+
+                    previousComposition != null && current != null && previousComposition != current -> {
+                        session.dispatchIME(node, FyreIMEPhase.UPDATE, sliceFor(current))
+                    }
+
+                    previousComposition != null && current == null -> {
+                        session.dispatchIME(node, FyreIMEPhase.END, textStr)
+                    }
+                }
+                previousComposition = current
             }
         }
 
@@ -626,6 +873,21 @@ object ControlViews {
         val leadingComposable: (@Composable () -> Unit)? = leadingSlot?.let { slot -> { NodeView(slot) } }
         val trailingComposable: (@Composable () -> Unit)? = trailingSlot?.let { slot -> { NodeView(slot) } }
 
+        val keyboardActionHandler = androidx.compose.foundation.text.input.KeyboardActionHandler { performDefault ->
+            if (!isFrozen) {
+                if (onSubmit != null) {
+                    onSubmit.invoke()
+                } else {
+                    session?.dispatchCustomEvent(
+                        node = node,
+                        name = "submit",
+                        detail = mapOf("value" to textFieldState.text.toString()),
+                    )
+                }
+            }
+            performDefault()
+        }
+
         when {
             isPassword && outlined -> OutlinedSecureTextField(
                 state = textFieldState,
@@ -639,6 +901,7 @@ object ControlViews {
                 isError = isError,
                 inputTransformation = readOnlyInputTransformation,
                 keyboardOptions = keyboardOptions,
+                onKeyboardAction = keyboardActionHandler,
             )
 
             isPassword -> SecureTextField(
@@ -653,6 +916,7 @@ object ControlViews {
                 isError = isError,
                 inputTransformation = readOnlyInputTransformation,
                 keyboardOptions = keyboardOptions,
+                onKeyboardAction = keyboardActionHandler,
             )
 
             outlined -> OutlinedTextField(
@@ -667,6 +931,7 @@ object ControlViews {
                 trailingIcon = trailingComposable,
                 isError = isError,
                 keyboardOptions = keyboardOptions,
+                onKeyboardAction = keyboardActionHandler,
                 lineLimits = lineLimits,
             )
 
@@ -682,6 +947,7 @@ object ControlViews {
                 trailingIcon = trailingComposable,
                 isError = isError,
                 keyboardOptions = keyboardOptions,
+                onKeyboardAction = keyboardActionHandler,
                 lineLimits = lineLimits,
             )
         }
@@ -690,6 +956,8 @@ object ControlViews {
     @Composable
     private fun RenderSliderControl(node: FyreNode, modifier: Modifier) {
         val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val bindingName = LayoutViews.extractBindingAttr(node, "value")
         val enabled = !node.isDisabled
 
         val numeric = node.controlState as? FyreControlState.Numeric
@@ -723,7 +991,10 @@ object ControlViews {
             rawMin.toFloat() to rawMax.toFloat()
         }
 
-        val rawValue = numeric?.value ?: node.doubleAttribute("value") ?: safeMin.toDouble()
+        val rawValue = numeric?.value
+            ?: (bindingName?.let { node.doubleAttribute(it) })
+            ?: node.doubleAttribute("value")
+            ?: safeMin.toDouble()
         val safeInitial = if (rawValue.isFinite()) {
             rawValue.toFloat().coerceIn(safeMin, safeMax)
         } else {
@@ -756,32 +1027,448 @@ object ControlViews {
         Slider(
             state = sliderState,
             onValueChange = { next ->
-                val clamped = if (next.isFinite()) next.coerceIn(safeMin, safeMax) else safeMin
-                sliderState.value = clamped
-                session?.editControl(
-                    node,
-                    FyreControlState.Numeric(
-                        value = clamped.toDouble(),
-                        min = safeMin.toDouble(),
-                        max = safeMax.toDouble(),
-                        step = rawStep,
-                    ),
-                )
+                if (!isFrozen) {
+                    val clamped = if (next.isFinite()) next.coerceIn(safeMin, safeMax) else safeMin
+                    sliderState.value = clamped
+                    session?.editControl(
+                        node,
+                        FyreControlState.Numeric(
+                            value = clamped.toDouble(),
+                            min = safeMin.toDouble(),
+                            max = safeMax.toDouble(),
+                            step = rawStep,
+                        ),
+                    )
+                    if (bindingName != null) {
+                        session?.applyLocalBindingMutation(node, bindingName, clamped.toDouble().toString())
+                    }
+                }
             },
             modifier = modifier,
             enabled = enabled,
         )
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun RenderRangeSliderControl(node: FyreNode, modifier: Modifier) {
+        val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val enabled = !node.isDisabled
+        val minVal = node.doubleAttribute("min")?.takeIf { it.isFinite() }?.toFloat() ?: 0f
+        val maxVal = node.doubleAttribute("max")?.takeIf { it.isFinite() }?.toFloat() ?: 1f
+        val (safeMin, safeMax) = if (minVal < maxVal) minVal to maxVal else 0f to 1f
+        val initialStart = (node.doubleAttribute("start")?.toFloat() ?: safeMin).coerceIn(safeMin, safeMax)
+        val initialEnd = (node.doubleAttribute("end")?.toFloat() ?: safeMax).coerceIn(initialStart, safeMax)
+        val steps = node.intAttribute("steps")?.coerceIn(0, 1_000) ?: 0
+
+        val rangeState = remember(node.id, safeMin, safeMax, steps) {
+            RangeSliderState(
+                startValue = initialStart,
+                endValue = initialEnd,
+                steps = steps,
+                trackRange = safeMin..safeMax,
+            )
+        }
+        LaunchedEffect(rangeState, initialStart, initialEnd, node.serverControlSyncRevision) {
+            rangeState.startValue = initialStart
+            rangeState.endValue = initialEnd
+        }
+
+        RangeSlider(
+            state = rangeState,
+            onValueChange = { updated ->
+                if (!isFrozen) {
+                    val clampedStart = updated.start.coerceIn(safeMin, safeMax)
+                    val clampedEnd = updated.endInclusive.coerceIn(clampedStart, safeMax)
+                    rangeState.startValue = clampedStart
+                    rangeState.endValue = clampedEnd
+                    session?.editControl(
+                        node,
+                        FyreControlState.Numeric(
+                            value = clampedStart.toDouble(),
+                            min = safeMin.toDouble(),
+                            max = safeMax.toDouble(),
+                        ),
+                    )
+                    session?.dispatchCustomEvent(
+                        node = node,
+                        name = "rangeChange",
+                        detail = mapOf("start" to clampedStart.toDouble(), "end" to clampedEnd.toDouble()),
+                    )
+                }
+            },
+            modifier = modifier,
+            enabled = enabled,
+        )
+    }
+
+    @Composable
+    private fun RenderStepperControl(node: FyreNode, modifier: Modifier) {
+        val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val bindingName = LayoutViews.extractBindingAttr(node, "value")
+        val enabled = !node.isDisabled
+        val numeric = node.controlState as? FyreControlState.Numeric
+        val min = numeric?.min ?: node.doubleAttribute("min") ?: 0.0
+        val max = numeric?.max ?: node.doubleAttribute("max") ?: 100.0
+        val (safeMin, safeMax) = if (min.isFinite() && max.isFinite() && min <= max) min to max else 0.0 to 100.0
+        val step = (numeric?.step ?: node.doubleAttribute("step") ?: 1.0)
+            .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        val serverValue = (numeric?.value
+            ?: bindingName?.let { node.doubleAttribute(it) }
+            ?: node.doubleAttribute("value")
+            ?: safeMin).coerceIn(safeMin, safeMax)
+
+        var current by remember(node.id) { mutableStateOf(serverValue) }
+        LaunchedEffect(serverValue, node.serverControlSyncRevision) {
+            current = serverValue
+        }
+
+        val label = node.attributeValue("label") ?: node.attributeValue("title") ?: node.textContent.trim()
+        val formattedValue = if (abs(current - current.roundToInt()) < 1e-6) {
+            current.roundToInt().toString()
+        } else {
+            String.format(Locale.US, "%.2f", current)
+        }
+
+        fun commit(next: Double) {
+            if (isFrozen) return
+            val clamped = next.coerceIn(safeMin, safeMax)
+            current = clamped
+            session?.editControl(
+                node,
+                FyreControlState.Numeric(value = clamped, min = safeMin, max = safeMax, step = step),
+            )
+            if (bindingName != null) {
+                session?.applyLocalBindingMutation(node, bindingName, clamped.toString())
+            }
+        }
+
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (label.isNotEmpty()) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedIconButton(
+                    onClick = { commit(current - step) },
+                    enabled = enabled && current - step >= safeMin - 1e-9,
+                ) {
+                    Icon(imageVector = Icons.Filled.Remove, contentDescription = "Decrement")
+                }
+                Text(
+                    text = formattedValue,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                OutlinedIconButton(
+                    onClick = { commit(current + step) },
+                    enabled = enabled && current + step <= safeMax + 1e-9,
+                ) {
+                    Icon(imageVector = Icons.Filled.Add, contentDescription = "Increment")
+                }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun RenderDatePickerControl(node: FyreNode, modifier: Modifier) {
+        val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val bindingName = LayoutViews.extractBindingAttr(node, "date", "value", "selection")
+        val enabled = !node.isDisabled
+        val inlineMode = node.boolAttribute("inline", default = false)
+        val label = node.attributeValue("label") ?: node.attributeValue("title") ?: "Date"
+
+        val serverIso = when (val cs = node.controlState) {
+            is FyreControlState.Date -> cs.iso8601
+            else -> bindingName?.let { node.attributeValue(it) }
+                ?: node.attributeValue("date")
+                ?: node.attributeValue("value")
+                ?: node.attributeValue("selection")
+                ?: LocalDate.now().toString()
+        }
+        var currentIso by remember(node.id) { mutableStateOf(serverIso) }
+        LaunchedEffect(serverIso, node.serverControlSyncRevision) {
+            currentIso = serverIso
+        }
+
+        val initialMillis = parseIsoDateToUtcMillis(currentIso)
+        var showDialog by remember(node.id) { mutableStateOf(false) }
+
+        fun commitIso(iso: String) {
+            if (isFrozen) return
+            currentIso = iso
+            session?.editControl(node, FyreControlState.Date(iso8601 = iso))
+            if (bindingName != null) {
+                session?.applyLocalBindingMutation(node, bindingName, iso)
+            }
+        }
+
+        if (inlineMode) {
+            val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+            LaunchedEffect(state.selectedDateMillis) {
+                val millis = state.selectedDateMillis ?: return@LaunchedEffect
+                val iso = formatUtcMillisToIsoDate(millis)
+                if (iso != currentIso) {
+                    commitIso(iso)
+                }
+            }
+            DatePicker(state = state, modifier = modifier)
+            return
+        }
+
+        OutlinedCard(
+            modifier = modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled && !isFrozen) { showDialog = true },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = currentIso,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Filled.CalendarMonth,
+                    contentDescription = "Select date",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        if (showDialog) {
+            val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+            DatePickerDialog(
+                onDismissRequest = { showDialog = false },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pickerState.selectedDateMillis?.let { commitIso(formatUtcMillisToIsoDate(it)) }
+                            showDialog = false
+                        },
+                    ) {
+                        Text("OK")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            ) {
+                DatePicker(state = pickerState)
+            }
+        }
+    }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable
+    private fun RenderColorPickerControl(node: FyreNode, modifier: Modifier) {
+        val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val bindingName = LayoutViews.extractBindingAttr(node, "color", "value", "selection")
+        val enabled = !node.isDisabled
+        val label = node.attributeValue("label") ?: node.attributeValue("title") ?: "Color"
+
+        val serverHex = when (val cs = node.controlState) {
+            is FyreControlState.Color -> cs.cssValue
+            else -> bindingName?.let { node.attributeValue(it) }
+                ?: node.attributeValue("color")
+                ?: node.attributeValue("value")
+                ?: node.attributeValue("selection")
+                ?: COLOR_PICKER_SWATCHES.first()
+        }
+        var currentHex by remember(node.id) { mutableStateOf(serverHex) }
+        LaunchedEffect(serverHex, node.serverControlSyncRevision) {
+            currentHex = serverHex
+        }
+        val activeColor = parseColorString(currentHex) ?: MaterialTheme.colorScheme.primary
+
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(text = label, style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(activeColor)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                )
+                Text(
+                    text = currentHex.uppercase(Locale.US),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (swatchHex in COLOR_PICKER_SWATCHES) {
+                    val swatchColor = parseColorString(swatchHex) ?: Color.Gray
+                    val isSelected = currentHex.equals(swatchHex, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(
+                                BorderStroke(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                shape = CircleShape,
+                            )
+                            .clickable(enabled = enabled && !isFrozen) {
+                                currentHex = swatchHex
+                                session?.editControl(node, FyreControlState.Color(cssValue = swatchHex))
+                                if (bindingName != null) {
+                                    session?.applyLocalBindingMutation(node, bindingName, swatchHex)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Selected",
+                                tint = if (swatchColor.luminance() > 0.5f) Color.Black else Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun RenderSegmentedButtonRow(
+        node: FyreNode,
+        modifier: Modifier,
+        multiChoice: Boolean,
+    ) {
+        val session = LocalFyreSession.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val options = node.renderableNonTemplateChildren()
+        if (options.isEmpty()) return
+
+        val selectedValues: Set<String> = when (val cs = node.controlState) {
+            is FyreControlState.Selection -> cs.values.toSet()
+            else -> {
+                val explicit = node.attributeValue("selected")
+                    ?.split(',')
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.toSet()
+                if (!explicit.isNullOrEmpty()) {
+                    explicit
+                } else {
+                    options.mapIndexedNotNull { idx, child ->
+                        if (resolveCheckedState(child)) {
+                            child.attributeValue("value") ?: idx.toString()
+                        } else {
+                            null
+                        }
+                    }.toSet()
+                }
+            }
+        }
+
+        if (multiChoice) {
+            MultiChoiceSegmentedButtonRow(modifier = modifier) {
+                options.forEachIndexed { index, child ->
+                    val optionValue = child.attributeValue("value") ?: index.toString()
+                    val label = child.attributeValue("label")
+                        ?: child.attributeValue("text")
+                        ?: child.textContent.trim()
+                    val checked = optionValue in selectedValues || resolveCheckedState(child)
+                    SegmentedButton(
+                        checked = checked,
+                        onCheckedChange = { next ->
+                            if (!isFrozen) {
+                                val updated = selectedValues.toMutableSet()
+                                if (next) updated.add(optionValue) else updated.remove(optionValue)
+                                session?.editControl(child, FyreControlState.Checked(next))
+                                session?.editControl(node, FyreControlState.Selection(updated.toList()))
+                                session?.activate(child)
+                            }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                        enabled = !child.isDisabled && !node.isDisabled,
+                    ) {
+                        Text(label)
+                    }
+                }
+            }
+        } else {
+            SingleChoiceSegmentedButtonRow(modifier = modifier) {
+                options.forEachIndexed { index, child ->
+                    val optionValue = child.attributeValue("value") ?: index.toString()
+                    val label = child.attributeValue("label")
+                        ?: child.attributeValue("text")
+                        ?: child.textContent.trim()
+                    val selected = optionValue in selectedValues ||
+                        (selectedValues.isEmpty() && index == 0 && resolveCheckedState(child))
+                    SegmentedButton(
+                        selected = selected,
+                        onClick = {
+                            if (!isFrozen) {
+                                session?.editControl(child, FyreControlState.Checked(true))
+                                session?.editControl(node, FyreControlState.Selection(listOf(optionValue)))
+                                session?.activate(child)
+                            }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                        enabled = !child.isDisabled && !node.isDisabled,
+                    ) {
+                        Text(label)
+                    }
+                }
+            }
+        }
+    }
+
     private fun resolveCheckedState(node: FyreNode): Boolean {
         val cs = node.controlState
         if (cs is FyreControlState.Checked) return cs.isChecked
-        return when {
-            node.attributes.containsKey("checked") -> node.boolAttribute("checked", default = false)
-            node.attributes.containsKey("selected") -> node.boolAttribute("selected", default = false)
-            node.attributes.containsKey("isOn") -> node.boolAttribute("isOn", default = false)
-            else -> false
-        }
+        return LayoutViews.resolveBoundBoolAttr(
+            node = node,
+            attrNames = arrayOf("checked", "selected", "isOn"),
+            default = false,
+        )
     }
 
     private fun parseClampedProgress(raw: String, node: FyreNode): Float {
@@ -798,4 +1485,36 @@ object ControlViews {
         }
         return parsed.toFloat().coerceIn(0f, 1f)
     }
+
+    internal fun parseIsoDateToUtcMillis(iso: String?): Long? {
+        val trimmed = iso?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            LocalDate.parse(trimmed.take(10))
+                .atStartOfDay(ZoneOffset.UTC)
+                .toInstant()
+                .toEpochMilli()
+        }.getOrNull()
+    }
+
+    internal fun formatUtcMillisToIsoDate(millis: Long): String =
+        Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toString()
+
+    private val COLOR_PICKER_SWATCHES = listOf(
+        "#EF5350",
+        "#EC407A",
+        "#AB47BC",
+        "#7E57C2",
+        "#5C6BC0",
+        "#42A5F5",
+        "#26C6DA",
+        "#26A69A",
+        "#66BB6A",
+        "#D4E157",
+        "#FFEE58",
+        "#FFA726",
+        "#8D6E63",
+        "#78909C",
+        "#000000",
+        "#FFFFFF",
+    )
 }
