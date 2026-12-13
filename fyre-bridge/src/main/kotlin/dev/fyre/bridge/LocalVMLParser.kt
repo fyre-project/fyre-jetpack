@@ -50,10 +50,14 @@ object LocalVMLParser {
         val factory = SAXParserFactory.newInstance().apply {
             isNamespaceAware = false
             isValidating = false
-            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
-            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-            setFeature("http://xml.org/sax/features/external-general-entities", false)
-            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+            // Android's built-in Expat SAXParserFactory throws SAXNotRecognizedException on
+            // Xerces/JDK feature URIs. Enforce DTD/XXE rejection in our own prolog scanner +
+            // resolveEntity handler below, and enable parser-level features wherever supported.
+            trySetFeature(this, XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            trySetFeature(this, "http://apache.org/xml/features/disallow-doctype-decl", true)
+            trySetFeature(this, "http://xml.org/sax/features/external-general-entities", false)
+            trySetFeature(this, "http://xml.org/sax/features/external-parameter-entities", false)
+            trySetFeature(this, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
         }
 
         class Frame(
@@ -147,6 +151,14 @@ object LocalVMLParser {
                 }
             }
 
+            override fun resolveEntity(publicId: String?, systemId: String?): InputSource {
+                throw LocalVMLParseException.XmlParseError(
+                    detail = "External entities are forbidden in VML.",
+                    line = 1,
+                    column = 1,
+                )
+            }
+
             override fun fatalError(e: SAXParseException) {
                 throw LocalVMLParseException.XmlParseError(
                     detail = e.message ?: "Malformed XML",
@@ -186,18 +198,166 @@ object LocalVMLParser {
         return ParseResult(root = root, nextNodeID = nextID, nodeCount = count)
     }
 
-    /** Strips an optional UTF-8 BOM and replaces a single safe leading `<!doctype jetpack+vml>` / `<!doctype vml>` with spaces preserving line numbers. */
+    private fun trySetFeature(factory: SAXParserFactory, name: String, value: Boolean) {
+        try {
+            factory.setFeature(name, value)
+        } catch (_: Exception) {
+            // Android's Expat SAXParserFactory does not recognize Xerces/JDK feature URIs;
+            // DTD and XXE protection is enforced directly by sanitizePrologAndRejectDisallowedDTD
+            // and DefaultHandler.resolveEntity.
+        }
+    }
+
+    /**
+     * Strips an optional UTF-8 BOM, strictly rejects any DTD/markup declaration (`<!DOCTYPE`,
+     * `<!ENTITY`, `<!ELEMENT`, `<!ATTLIST`, `<!NOTATION`, etc.) outside comments/PIs/CDATA,
+     * and blanks a single safe leading `<!doctype jetpack+vml>` or `<!doctype vml>` preamble
+     * with spaces (preserving newlines for accurate parse-error line numbers).
+     */
     private fun sanitizePrologAndRejectDisallowedDTD(vml: String): String {
         val withoutBom = if (vml.startsWith("\uFEFF")) vml.substring(1) else vml
-        val match = SAFE_DOCTYPE_REGEX.find(withoutBom) ?: return withoutBom
-        val doctypeRange = match.groups[2]?.range ?: return withoutBom
-        val replacement = buildString(doctypeRange.last - doctypeRange.first + 1) {
-            for (i in doctypeRange) {
-                val ch = withoutBom[i]
-                append(if (ch == '\n' || ch == '\r') ch else ' ')
+        val n = withoutBom.length
+        var i = 0
+        var line = 1
+        var col = 1
+        var inProlog = true
+        var safeDoctypeRange: IntRange? = null
+
+        while (i < n) {
+            val ch = withoutBom[i]
+            if (ch == '<') {
+                // Processing instruction: <? ... ?>
+                if (i + 1 < n && withoutBom[i + 1] == '?') {
+                    val startLine = line
+                    val startCol = col
+                    i += 2
+                    col += 2
+                    var closed = false
+                    while (i < n) {
+                        if (withoutBom[i] == '?' && i + 1 < n && withoutBom[i + 1] == '>') {
+                            i += 2
+                            col += 2
+                            closed = true
+                            break
+                        }
+                        if (withoutBom[i] == '\n') {
+                            line += 1
+                            col = 1
+                        } else {
+                            col += 1
+                        }
+                        i += 1
+                    }
+                    if (!closed) {
+                        throw LocalVMLParseException.XmlParseError("Unterminated XML processing instruction.", startLine, startCol)
+                    }
+                    continue
+                }
+                // Comment: <!-- ... -->
+                if (withoutBom.startsWith("<!--", i)) {
+                    val startLine = line
+                    val startCol = col
+                    i += 4
+                    col += 4
+                    var closed = false
+                    while (i < n) {
+                        if (withoutBom.startsWith("-->", i)) {
+                            i += 3
+                            col += 3
+                            closed = true
+                            break
+                        }
+                        if (withoutBom[i] == '\n') {
+                            line += 1
+                            col = 1
+                        } else {
+                            col += 1
+                        }
+                        i += 1
+                    }
+                    if (!closed) {
+                        throw LocalVMLParseException.XmlParseError("Unterminated XML comment.", startLine, startCol)
+                    }
+                    continue
+                }
+                // CDATA section: <![CDATA[ ... ]]>
+                if (withoutBom.startsWith("<![CDATA[", i)) {
+                    val startLine = line
+                    val startCol = col
+                    i += 9
+                    col += 9
+                    var closed = false
+                    while (i < n) {
+                        if (withoutBom.startsWith("]]>", i)) {
+                            i += 3
+                            col += 3
+                            closed = true
+                            break
+                        }
+                        if (withoutBom[i] == '\n') {
+                            line += 1
+                            col = 1
+                        } else {
+                            col += 1
+                        }
+                        i += 1
+                    }
+                    if (!closed) {
+                        throw LocalVMLParseException.XmlParseError("Unterminated CDATA section.", startLine, startCol)
+                    }
+                    continue
+                }
+                // Any <! declaration (DOCTYPE, ENTITY, ELEMENT, ATTLIST, NOTATION, ...)
+                if (i + 1 < n && withoutBom[i + 1] == '!') {
+                    if (inProlog && safeDoctypeRange == null) {
+                        val match = SAFE_DOCTYPE_REGEX.find(withoutBom.substring(i))
+                        if (match != null && match.groups[1]?.value.isNullOrEmpty()) {
+                            val group = match.groups[2]
+                            if (group != null) {
+                                val startIdx = i + group.range.first
+                                val endIdx = i + group.range.last
+                                safeDoctypeRange = startIdx..endIdx
+                                for (k in startIdx..endIdx) {
+                                    if (withoutBom[k] == '\n') {
+                                        line += 1
+                                        col = 1
+                                    } else {
+                                        col += 1
+                                    }
+                                }
+                                i = endIdx + 1
+                                continue
+                            }
+                        }
+                    }
+                    throw LocalVMLParseException.XmlParseError(
+                        detail = "Disallowed XML DTD or markup declaration in VML.",
+                        line = line,
+                        column = col,
+                    )
+                }
+                // Opening element tag marks end of XML prolog.
+                if (i + 1 < n && withoutBom[i + 1] != '/') {
+                    inProlog = false
+                }
+            }
+            if (ch == '\n') {
+                line += 1
+                col = 1
+            } else {
+                col += 1
+            }
+            i += 1
+        }
+
+        val range = safeDoctypeRange ?: return withoutBom
+        val replacement = buildString(range.last - range.first + 1) {
+            for (k in range) {
+                val c = withoutBom[k]
+                append(if (c == '\n' || c == '\r') c else ' ')
             }
         }
-        return withoutBom.replaceRange(doctypeRange, replacement)
+        return withoutBom.replaceRange(range, replacement)
     }
 
     fun boolAttributeValue(raw: String?): Boolean {
