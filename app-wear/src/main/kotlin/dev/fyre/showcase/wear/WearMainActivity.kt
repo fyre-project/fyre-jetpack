@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import dev.fyre.showcase.WearShowcaseRootView
  */
 class WearMainActivity : ComponentActivity() {
     private var requestedRoute by mutableStateOf<ShowcaseRoute?>(null)
+    private var routeRequestVersion by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,6 +36,7 @@ class WearMainActivity : ComponentActivity() {
             ) {
                 WearShowcaseRootView(
                     initialRoute = requestedRoute,
+                    routeRequestVersion = routeRequestVersion,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -45,6 +48,7 @@ class WearMainActivity : ComponentActivity() {
         setIntent(intent)
         ShowcaseRoute.fromRouteArg(intent.getStringExtra(EXTRA_ROUTE))?.let {
             requestedRoute = it
+            routeRequestVersion += 1
         }
     }
 

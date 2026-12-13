@@ -54,6 +54,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +67,7 @@ import dev.fyre.bridge.FyreConnectionState
 import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.jetpack.core.FyreTabSession
 import dev.fyre.jetpack.core.FyreView
+import dev.fyre.jetpack.core.buildLiveClientProfile
 import dev.fyre.showcase.fixtures.ShowcaseFixtures
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -119,8 +124,24 @@ fun TvShowcaseRootView(
     modifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val tvProfile = remember(context, configuration, density, layoutDirection) {
+        buildLiveClientProfile(
+            context = context,
+            configuration = configuration,
+            densityScale = density.density,
+            fontScale = density.fontScale,
+            layoutDirection = layoutDirection,
+            isDarkTheme = true,
+            targetOverride = FyreTargetPlatform.ANDROID_TV,
+        )
+    }
 
     LaunchedEffect(controller) {
+        controller.engine.syncClientProfile(tvProfile)
         controller.start()
     }
 

@@ -45,17 +45,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.CompositionLocalProvider
 import dev.fyre.bridge.FyreConnectionState
+import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.jetpack.core.FyreTabSession
 import dev.fyre.jetpack.core.FyreView
+import dev.fyre.jetpack.core.buildLiveClientProfile
 import kotlinx.coroutines.launch
 
 private val WearOledBlack = Color(0xFF000000)
@@ -107,14 +114,31 @@ private val WearDarkColorScheme = darkColorScheme(
 @Composable
 fun WearShowcaseRootView(
     initialRoute: ShowcaseRoute? = null,
+    routeRequestVersion: Int = 0,
     controller: ShowcaseController = remember {
         ShowcaseController(initialRoute = initialRoute ?: ShowcaseRoute.COUNTER)
     },
     modifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val wearProfile = remember(context, configuration, density, layoutDirection) {
+        buildLiveClientProfile(
+            context = context,
+            configuration = configuration,
+            densityScale = density.density,
+            fontScale = density.fontScale,
+            layoutDirection = layoutDirection,
+            isDarkTheme = true,
+            targetOverride = FyreTargetPlatform.WEAR_OS,
+        )
+    }
 
     LaunchedEffect(controller) {
+        controller.engine.syncClientProfile(wearProfile)
         if (!controller.engine.isStarted) {
             controller.engine.start()
         }
@@ -134,6 +158,7 @@ fun WearShowcaseRootView(
     WearShowcaseShell(
         controller = controller,
         explicitRoute = initialRoute,
+        routeRequestVersion = routeRequestVersion,
         startInDetail = initialRoute != null,
         modifier = modifier,
     )
@@ -143,17 +168,33 @@ fun WearShowcaseRootView(
 internal fun WearShowcaseShell(
     controller: ShowcaseController,
     explicitRoute: ShowcaseRoute? = null,
+    routeRequestVersion: Int = 0,
     startInDetail: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val isRound = configuration.isScreenRound
+    val wearProfile = remember(context, configuration, density, layoutDirection) {
+        buildLiveClientProfile(
+            context = context,
+            configuration = configuration,
+            densityScale = density.density,
+            fontScale = density.fontScale,
+            layoutDirection = layoutDirection,
+            isDarkTheme = true,
+            targetOverride = FyreTargetPlatform.WEAR_OS,
+        )
+    }
 
     var showingDetail by remember { mutableStateOf(startInDetail) }
 
-    LaunchedEffect(explicitRoute) {
+    LaunchedEffect(explicitRoute, routeRequestVersion) {
         if (explicitRoute != null) {
+            controller.engine.syncClientProfile(wearProfile)
             controller.selectRoute(explicitRoute)
             showingDetail = true
         }
@@ -169,20 +210,25 @@ internal fun WearShowcaseShell(
             modifier = modifier.fillMaxSize(),
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val horizontalInset: Dp = if (isRound) {
-                    maxOf(22.dp, maxWidth * 0.14f).coerceAtMost(34.dp)
+                val pickerHorizontalInset: Dp = if (isRound) {
+                    maxOf(20.dp, maxWidth * 0.12f).coerceAtMost(30.dp)
                 } else {
                     10.dp
                 }
-                val topInset: Dp = if (isRound) 28.dp else 10.dp
-                val bottomInset: Dp = if (isRound) 42.dp else 12.dp
+                val pickerTopInset: Dp = if (isRound) 26.dp else 10.dp
+                val pickerBottomInset: Dp = if (isRound) 38.dp else 12.dp
+
+                val detailHorizontalInset: Dp = if (isRound) 14.dp else 8.dp
+                val detailTopInset: Dp = if (isRound) 14.dp else 8.dp
+                val detailBottomInset: Dp = if (isRound) 14.dp else 8.dp
+                val useCompactWatchScale = isRound || maxWidth < 260.dp
 
                 if (!showingDetail) {
                     WearRoutePickerView(
                         selectedRoute = activeRoute,
-                        horizontalInset = horizontalInset,
-                        topInset = topInset,
-                        bottomInset = bottomInset,
+                        horizontalInset = pickerHorizontalInset,
+                        topInset = pickerTopInset,
+                        bottomInset = pickerBottomInset,
                         onSelectRoute = { route ->
                             showingDetail = true
                             coroutineScope.launch {
@@ -195,9 +241,10 @@ internal fun WearShowcaseShell(
                         controller = controller,
                         route = activeRoute,
                         session = activeSession,
-                        horizontalInset = horizontalInset,
-                        topInset = topInset,
-                        bottomInset = bottomInset,
+                        horizontalInset = detailHorizontalInset,
+                        topInset = detailTopInset,
+                        bottomInset = detailBottomInset,
+                        useCompactWatchScale = useCompactWatchScale,
                         onBackToPicker = {
                             if (activeRoute == ShowcaseRoute.LIFECYCLE_AND_PWA && controller.isOfflineSimulated) {
                                 coroutineScope.launch { controller.setOfflineMode(false) }
@@ -349,10 +396,24 @@ private fun WearRouteDetailView(
     horizontalInset: Dp,
     topInset: Dp,
     bottomInset: Dp,
+    useCompactWatchScale: Boolean,
     onBackToPicker: () -> Unit,
     onReload: () -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val baseDensity = LocalDensity.current
+    val watchContentDensity = remember(baseDensity, useCompactWatchScale) {
+        if (useCompactWatchScale) {
+            // Scale phone-authored VML layouts (~360dp wide) proportionally into the ~200dp
+            // round watch viewport so headers, badges, and buttons stay crisp and legible.
+            Density(
+                density = (baseDensity.density * 0.56f).coerceAtLeast(1.0f),
+                fontScale = baseDensity.fontScale,
+            )
+        } else {
+            baseDensity
+        }
+    }
     val nodeCount = session?.store?.nodeCount ?: 0
     val diagCount = session?.debugDiagnostics?.size ?: 0
 
@@ -367,7 +428,7 @@ private fun WearRouteDetailView(
                 bottom = bottomInset,
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         // Slim top back chip kept narrow and centered inside the top circular arc.
         Surface(
@@ -377,26 +438,26 @@ private fun WearRouteDetailView(
             modifier = Modifier.clickable(role = Role.Button, onClick = onBackToPicker),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = "← Routes",
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
                     maxLines = 1,
                 )
                 Box(
                     modifier = Modifier
-                        .size(5.dp)
+                        .size(4.dp)
                         .clip(CircleShape)
                         .background(route.accentColor),
                 )
                 Text(
                     text = route.watchTitle,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
                     color = WearTextSecondary,
                     maxLines = 1,
@@ -416,17 +477,19 @@ private fun WearRouteDetailView(
             )
         }
 
-        // Live FyreView inside a dark OLED watch-safe container.
+        // Live FyreView inside a full-bleed dark OLED rounded watch viewport.
         Surface(
             color = WearPillSurface,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.dp, WearBorderSubtle),
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
         ) {
             if (session != null) {
-                FyreView(session = session, modifier = Modifier.fillMaxSize())
+                CompositionLocalProvider(LocalDensity provides watchContentDensity) {
+                    FyreView(session = session, modifier = Modifier.fillMaxSize())
+                }
             } else {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -435,44 +498,38 @@ private fun WearRouteDetailView(
                     CircularProgressIndicator(
                         color = WearAccentBlue,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
         }
 
-        // Compact bottom telemetry pill inside the bottom circular arc.
-        Surface(
-            color = WearPillSurface,
-            shape = CircleShape,
-            border = BorderStroke(1.dp, WearBorderSubtle),
+        // Minimal bottom telemetry line centered cleanly inside the bottom circular arc.
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Text(
+                text = "$nodeCount nodes · $diagCount diag",
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (diagCount > 0) Color(0xFFF87171) else WearTextSecondary,
+                maxLines = 1,
+            )
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onReload),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "$nodeCount nodes · $diagCount diag",
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = if (diagCount > 0) Color(0xFFF87171) else WearTextSecondary,
-                    maxLines = 1,
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Reload",
+                    tint = WearAccentBlue,
+                    modifier = Modifier.size(11.dp),
                 )
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onReload),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Reload",
-                        tint = WearAccentBlue,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
             }
         }
     }

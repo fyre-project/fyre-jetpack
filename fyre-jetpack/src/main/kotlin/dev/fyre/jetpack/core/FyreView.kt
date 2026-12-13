@@ -46,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -92,7 +93,7 @@ fun FyreView(
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    val isDark = isSystemInDarkTheme()
+    val isDark = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     // Live RFC 9110 `Accept: text/jetpack+vml; ...` environment profile synchronization.
     val liveProfile = remember(context, configuration, density, layoutDirection, isDark) {
@@ -598,15 +599,16 @@ fun detectAndroidTargetPlatform(
     }
 }
 
-internal fun buildLiveClientProfile(
+fun buildLiveClientProfile(
     context: Context,
     configuration: Configuration,
     densityScale: Float,
     fontScale: Float,
     layoutDirection: LayoutDirection,
     isDarkTheme: Boolean,
+    targetOverride: FyreTargetPlatform? = null,
 ): FyreClientProfile {
-    val target = detectAndroidTargetPlatform(context = context, configuration = configuration)
+    val target = targetOverride ?: detectAndroidTargetPlatform(context = context, configuration = configuration)
 
     val orientation = if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
         FyreInterfaceOrientation.LANDSCAPE

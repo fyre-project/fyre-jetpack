@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -66,6 +67,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +78,7 @@ import dev.fyre.bridge.FyreConnectionState
 import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.jetpack.core.FyreTabSession
 import dev.fyre.jetpack.core.FyreView
+import dev.fyre.jetpack.core.buildLiveClientProfile
 import dev.fyre.jetpack.core.detectAndroidTargetPlatform
 import dev.fyre.showcase.fixtures.ShowcaseFixtures
 import kotlinx.coroutines.launch
@@ -96,6 +100,7 @@ import java.util.Locale
 @Composable
 fun ShowcaseRootView(
     initialRoute: ShowcaseRoute = ShowcaseRoute.COUNTER,
+    routeRequestVersion: Int = 0,
     controller: ShowcaseController = remember { ShowcaseController(initialRoute = initialRoute) },
     modifier: Modifier = Modifier,
     targetPlatformOverride: FyreTargetPlatform? = null,
@@ -104,11 +109,30 @@ fun ShowcaseRootView(
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val systemDark = isSystemInDarkTheme()
     val detectedPlatform = targetPlatformOverride ?: remember(context, configuration) {
         detectAndroidTargetPlatform(context = context, configuration = configuration)
     }
+    val initialProfile = remember(context, configuration, density, layoutDirection, systemDark, detectedPlatform) {
+        val isDark = systemDark ||
+            detectedPlatform == FyreTargetPlatform.ANDROID_TV ||
+            detectedPlatform == FyreTargetPlatform.WEAR_OS ||
+            detectedPlatform == FyreTargetPlatform.ANDROID_XR
+        buildLiveClientProfile(
+            context = context,
+            configuration = configuration,
+            densityScale = density.density,
+            fontScale = density.fontScale,
+            layoutDirection = layoutDirection,
+            isDarkTheme = isDark,
+            targetOverride = detectedPlatform,
+        )
+    }
 
     LaunchedEffect(controller, detectedPlatform, startWatchInDetail) {
+        controller.engine.syncClientProfile(initialProfile)
         if (detectedPlatform == FyreTargetPlatform.WEAR_OS && !startWatchInDetail) {
             if (!controller.engine.isStarted) {
                 controller.engine.start()
@@ -118,8 +142,8 @@ fun ShowcaseRootView(
         }
     }
 
-    LaunchedEffect(initialRoute) {
-        if (controller.selectedRoute != initialRoute) {
+    LaunchedEffect(initialRoute, routeRequestVersion) {
+        if (controller.selectedRoute != initialRoute || routeRequestVersion > 0) {
             controller.selectRoute(initialRoute)
         }
     }
@@ -136,7 +160,8 @@ fun ShowcaseRootView(
         FyreTargetPlatform.WEAR_OS -> {
             WearShowcaseShell(
                 controller = controller,
-                explicitRoute = if (startWatchInDetail) initialRoute else null,
+                explicitRoute = if (startWatchInDetail || routeRequestVersion > 0) initialRoute else null,
+                routeRequestVersion = routeRequestVersion,
                 startInDetail = startWatchInDetail,
                 modifier = modifier,
             )

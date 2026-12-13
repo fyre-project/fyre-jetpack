@@ -183,8 +183,24 @@ find_first_physical_serial() {
     return 1
 }
 
+wait_for_wear_ready() {
+    local serial="$1"
+    local tries=0
+    while [[ "$(adb -s "${serial}" shell dumpsys window windows 2>/dev/null | grep -c "TrayInitializationOverlay" || true)" != "0" ]]; do
+        if [[ "${tries}" -eq 0 ]]; then
+            echo "Waiting for Wear OS home tray initialization overlay to clear..."
+        fi
+        tries=$((tries + 1))
+        if [[ "${tries}" -gt 25 ]]; then
+            break
+        fi
+        sleep 2
+    done
+}
+
 wait_for_serial_boot() {
     local serial="$1"
+    local target="${2:-}"
     echo "Waiting for '${serial}' to finish booting..."
     adb -s "${serial}" wait-for-device
     local tries=0
@@ -197,6 +213,9 @@ wait_for_serial_boot() {
         sleep 2
     done
     adb -s "${serial}" shell input keyevent 82 >/dev/null 2>&1 || true
+    if [[ "${target}" == "watch" ]]; then
+        wait_for_wear_ready "${serial}"
+    fi
 }
 
 ensure_target_device_running() {
@@ -269,7 +288,7 @@ ensure_target_device_running() {
         sleep 2
     done
 
-    wait_for_serial_boot "${booted_serial}" >&2
+    wait_for_serial_boot "${booted_serial}" "${target}" >&2
     echo "${booted_serial}"
 }
 
@@ -398,15 +417,19 @@ launch_target() {
     local serial
     serial="$(ensure_target_device_running "${target}" "${avd_override}")"
 
+    if [[ "${target}" == "watch" ]]; then
+        wait_for_wear_ready "${serial}"
+    fi
+
     echo "Installing ${apk_path} on ${serial}..."
     adb -s "${serial}" install -r "${apk_path}"
 
     if [[ -n "${route_arg}" ]]; then
         echo "Launching ${app_package}/${activity_name} on ${serial} with route=${route_arg}..."
-        adb -s "${serial}" shell am start -W -n "${app_package}/${activity_name}" --es route "${route_arg}"
+        adb -s "${serial}" shell am start -W --activity-single-top -n "${app_package}/${activity_name}" --es route "${route_arg}"
     else
         echo "Launching ${app_package}/${activity_name} on ${serial}..."
-        adb -s "${serial}" shell am start -W -n "${app_package}/${activity_name}"
+        adb -s "${serial}" shell am start -W --activity-single-top -n "${app_package}/${activity_name}"
     fi
 }
 

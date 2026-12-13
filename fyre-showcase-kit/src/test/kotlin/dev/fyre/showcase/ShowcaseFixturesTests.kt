@@ -952,6 +952,34 @@ class ShowcaseFixturesTests {
         }
     }
 
+    @Test
+    fun wearAndTvShellsSyncClientProfileBeforeInitialDeviceNativeFetch(): Unit = runBlocking {
+        val wearController = ShowcaseController(
+            initialRoute = ShowcaseRoute.DEVICE_NATIVE,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            composeRule.setContent {
+                WearShowcaseRootView(
+                    initialRoute = ShowcaseRoute.DEVICE_NATIVE,
+                    controller = wearController,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            composeRule.waitForIdle()
+            val wearSession = wearController.sessionsByRoute[ShowcaseRoute.DEVICE_NATIVE]
+            assertNotNull("Expected active Wear /device-native session", wearSession)
+            val wearAccept = findNodeByID(wearSession!!.store.rootNode!!, "dn-accept-header")!!.textContent
+            assertTrue(
+                "Expected initial Wear /device-native Accept to negotiate target=wearos & color-scheme=dark, got: $wearAccept",
+                wearAccept.contains("target=wearos") && wearAccept.contains("color-scheme=dark"),
+            )
+            composeRule.onNodeWithText("Glanceable Wrist Card").assertExists()
+        } finally {
+            wearController.shutdown()
+        }
+    }
+
     private fun findNodeByID(root: FyreNode, explicitID: String): FyreNode? {
         val stack = ArrayDeque<FyreNode>()
         stack.addLast(root)

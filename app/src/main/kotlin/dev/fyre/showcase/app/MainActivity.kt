@@ -16,6 +16,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -24,13 +25,14 @@ import dev.fyre.showcase.ShowcaseRootView
 import dev.fyre.showcase.ShowcaseRoute
 
 /**
- * Main Material 3 edge-to-edge Activity hosting the 12-screen Fyre Jetpack Showcase.
+ * Main Material 3 edge-to-edge Activity hosting the 16-screen Fyre Jetpack Showcase.
  *
- * Accepts an optional `--es route /vss` Intent extra so `./scripts/run-showcase.sh emulator --route /vss`
+ * Accepts an optional `--es route /vss` Intent extra so `./scripts/run-showcase.sh phone --route /vss`
  * jumps directly to any showcase route.
  */
 class MainActivity : ComponentActivity() {
     private var requestedRoute by mutableStateOf(ShowcaseRoute.COUNTER)
+    private var routeRequestVersion by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,7 +47,10 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    ShowcaseRootView(initialRoute = requestedRoute)
+                    ShowcaseRootView(
+                        initialRoute = requestedRoute,
+                        routeRequestVersion = routeRequestVersion,
+                    )
                 }
             }
         }
@@ -56,6 +61,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         ShowcaseRoute.fromRouteArg(intent.getStringExtra(EXTRA_ROUTE))?.let {
             requestedRoute = it
+            routeRequestVersion += 1
         }
     }
 

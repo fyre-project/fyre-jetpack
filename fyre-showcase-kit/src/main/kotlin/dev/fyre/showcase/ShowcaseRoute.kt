@@ -60,7 +60,7 @@ enum class ShowcaseRoute(
         path = "/device-native",
         section = ShowcaseSection.GETTING_STARTED,
         title = "Device Native",
-        watchTitle = "Device Native",
+        watchTitle = "Device UI",
         subtitle = "Accept: text/jetpack+vml negotiation across 6 Android targets",
         icon = Icons.Filled.Devices,
         accentColor = Color(0xFF0D9488),
