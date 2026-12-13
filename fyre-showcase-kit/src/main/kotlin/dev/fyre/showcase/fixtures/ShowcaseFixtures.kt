@@ -11,7 +11,7 @@ import java.io.File
 /**
  * Local showcase font fetcher serving genuine system `.ttf` bytes for deterministic
  * `https://fonts.fyre.local/` showcase `@font-face` and `<FontFace>` declarations while
- * delegating arbitrary external URLs to [DefaultFyreFontFetcher].
+ * delegating arbitrary external URLs (such as Google Fonts `.ttf` links) to [DefaultFyreFontFetcher].
  */
 class ShowcaseFontResourceFetcher(
     private val fallback: FyreFontResourceFetcher = DefaultFyreFontFetcher(),
@@ -22,6 +22,7 @@ class ShowcaseFontResourceFetcher(
         if (lower.startsWith("https://fonts.fyre.local/")) {
             val candidates = when {
                 lower.endsWith("/typewriter.ttf") -> TYPEWRITER_FONT_PATHS
+                lower.endsWith("/editorial-italic.ttf") -> EDITORIAL_ITALIC_FONT_PATHS
                 else -> EDITORIAL_FONT_PATHS
             }
             val file = candidates.map(::File).firstOrNull { it.isFile && it.length() in 1L..maxBytes.toLong() }
@@ -52,6 +53,20 @@ class ShowcaseFontResourceFetcher(
             "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
         )
 
+        private val EDITORIAL_ITALIC_FONT_PATHS = listOf(
+            // Android system fonts
+            "/system/fonts/NotoSerif-Italic.ttf",
+            "/system/fonts/DroidSerif-Italic.ttf",
+            "/system/fonts/Roboto-Italic.ttf",
+            // macOS system fonts (for Robolectric unit tests)
+            "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
+            "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf",
+            "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            // Linux CI system fonts
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+        ) + EDITORIAL_FONT_PATHS
+
         private val TYPEWRITER_FONT_PATHS = listOf(
             // Android system fonts
             "/system/fonts/DroidSansMono.ttf",
@@ -70,8 +85,9 @@ class ShowcaseFontResourceFetcher(
 }
 
 /**
- * Central registry for all 12 Fyre Jetpack Showcase VML routes, external VSS stylesheets,
- * offline-cached PWA routes, and deterministic HTTP 503 failure endpoints.
+ * Central registry for all 16 Fyre Jetpack Showcase VML routes, navigation detail sub-routes,
+ * external VSS stylesheets, offline-cached PWA routes, deterministic HTTP 503 failure endpoints,
+ * and deterministic font + procedural image resource fetchers.
  */
 object ShowcaseFixtures {
     const val BASE_ORIGIN: String = "https://showcase.fyre.local"
@@ -95,16 +111,21 @@ object ShowcaseFixtures {
     }
 
     /**
-     * Registers all 12 showcase routes, `/styles/tokens.vss` (`text/vss`), `/styles/jetpack.vss`
-     * (`text/jetpack+vss`), offline-cached routes/stylesheets, and `/lifecycle/503` on [host].
+     * Registers all 16 showcase routes, `/navigation/detail/1`, `/navigation/detail/2`,
+     * `/styles/tokens.vss` (`text/vss`), `/styles/jetpack.vss` (`text/jetpack+vss`),
+     * offline-cached routes/stylesheets, `/lifecycle/503`, and deterministic font/image fetchers on [host].
      */
     fun registerAll(
         host: LocalVMLMockHost,
         deviceNativeActionCountProvider: () -> Int = { 0 },
         collectionsStateProvider: () -> Pair<Int, Boolean> = { 0 to false },
+        navigationDepthProvider: () -> Int = { 0 },
     ) {
         if (host.fontResourceFetcher == null) {
             host.fontResourceFetcher = ShowcaseFontResourceFetcher()
+        }
+        if (host.imageResourceFetcher == null) {
+            host.imageResourceFetcher = ShowcaseImageResourceFetcher()
         }
 
         // External VSS stylesheets (registered both online & offline-cached)
@@ -129,7 +150,7 @@ object ShowcaseFixtures {
             contentType = "text/jetpack+vss",
         )
 
-        // All 12 showcase routes
+        // Getting Started (1-4)
         host.registerRoute(ShowcaseRoute.COUNTER.path, CoreFixtures.counterVML)
         host.registerDynamicRoute(ShowcaseRoute.DEVICE_NATIVE.path) { _, profile, acceptHeader ->
             CoreFixtures.deviceNativeVML(
@@ -140,9 +161,13 @@ object ShowcaseFixtures {
         }
         host.registerRoute(ShowcaseRoute.TYPOGRAPHY.path, CoreFixtures.typographyVML)
         host.registerRoute(ShowcaseRoute.VSS_STYLESHEETS.path, VSSFixtures.vssStylesheetsVML)
+
+        // Controls & Input (5-7)
         host.registerRoute(ShowcaseRoute.BUTTONS_AND_CHIPS.path, CoreFixtures.buttonsAndChipsVML)
         host.registerRoute(ShowcaseRoute.FORMS.path, CoreFixtures.formsVML)
         host.registerRoute(ShowcaseRoute.INDICATORS.path, CoreFixtures.indicatorsVML)
+
+        // Layout & Collections (8-9)
         host.registerRoute(ShowcaseRoute.LAYOUT_AND_GRIDS.path, LayoutAndMediaFixtures.layoutAndGridsVML)
         host.registerDynamicRoute(ShowcaseRoute.COLLECTIONS.path) { _, _, _ ->
             val (tabIdx, coreOnly) = collectionsStateProvider()
@@ -151,9 +176,26 @@ object ShowcaseFixtures {
                 filterOnlyCore = coreOnly,
             )
         }
-        host.registerRoute(ShowcaseRoute.GRAPHICS_AND_ANIMATIONS.path, LayoutAndMediaFixtures.graphicsAndAnimationsVML)
+
+        // Drawing & Media (10-12)
+        host.registerRoute(ShowcaseRoute.GRAPHICS_AND_EFFECTS.path, LayoutAndMediaFixtures.graphicsAndEffectsVML)
+        host.registerRoute(ShowcaseRoute.ANIMATIONS.path, AnimationsFixtures.animationsVML)
+        host.registerRoute(ShowcaseRoute.IMAGES_AND_MEDIA.path, MediaFixtures.imagesAndMediaVML)
+
+        // Navigation & Runtime (13-16)
+        host.registerDynamicRoute(ShowcaseRoute.NAVIGATION.path) { _, _, _ ->
+            NavigationFixtures.navigationRootVML(historyDepth = 0)
+        }
+        host.registerDynamicRoute(NavigationFixtures.DETAIL_1_PATH) { _, _, _ ->
+            NavigationFixtures.detail1VML(historyDepth = (navigationDepthProvider() + 1).coerceAtLeast(1))
+        }
+        host.registerDynamicRoute(NavigationFixtures.DETAIL_2_PATH) { _, _, _ ->
+            NavigationFixtures.detail2VML(historyDepth = (navigationDepthProvider() + 1).coerceAtLeast(1))
+        }
+
         host.registerRoute(ShowcaseRoute.LIFECYCLE_AND_PWA.path, RuntimeFixtures.lifecycleAndPWAVML)
-        host.registerRoute(ShowcaseRoute.RESILIENCY_AND_BENCHMARK.path, RuntimeFixtures.resiliencyAndBenchmarkVML)
+        host.registerRoute(ShowcaseRoute.RESILIENCY_LAB.path, RuntimeFixtures.resiliencyLabVML)
+        host.registerRoute(ShowcaseRoute.BENCHMARK.path, RuntimeFixtures.benchmarkVML)
 
         // Lifecycle & PWA sub-routes (offline cache hit, online-only miss, HTTP 503 error)
         host.registerRoute(RuntimeFixtures.LIFECYCLE_CACHED_PATH, RuntimeFixtures.lifecycleCachedVML)
@@ -174,25 +216,41 @@ object ShowcaseFixtures {
         deviceNativeActionCount: Int = 0,
         collectionsTabIndex: Int = 0,
         collectionsFilterCoreOnly: Boolean = false,
-    ): String = when (route) {
-        ShowcaseRoute.COUNTER -> CoreFixtures.counterVML
-        ShowcaseRoute.DEVICE_NATIVE -> CoreFixtures.deviceNativeVML(
-            profile = profile,
-            acceptHeader = profile.acceptHeaderValue,
-            actionCount = deviceNativeActionCount,
-        )
-        ShowcaseRoute.TYPOGRAPHY -> CoreFixtures.typographyVML
-        ShowcaseRoute.VSS_STYLESHEETS -> VSSFixtures.vssStylesheetsVML
-        ShowcaseRoute.BUTTONS_AND_CHIPS -> CoreFixtures.buttonsAndChipsVML
-        ShowcaseRoute.FORMS -> CoreFixtures.formsVML
-        ShowcaseRoute.INDICATORS -> CoreFixtures.indicatorsVML
-        ShowcaseRoute.LAYOUT_AND_GRIDS -> LayoutAndMediaFixtures.layoutAndGridsVML
-        ShowcaseRoute.COLLECTIONS -> LayoutAndMediaFixtures.collectionsVML(
-            selectedTabIndex = collectionsTabIndex,
-            filterOnlyCore = collectionsFilterCoreOnly,
-        )
-        ShowcaseRoute.GRAPHICS_AND_ANIMATIONS -> LayoutAndMediaFixtures.graphicsAndAnimationsVML
-        ShowcaseRoute.LIFECYCLE_AND_PWA -> RuntimeFixtures.lifecycleAndPWAVML
-        ShowcaseRoute.RESILIENCY_AND_BENCHMARK -> RuntimeFixtures.resiliencyAndBenchmarkVML
+        currentURL: String? = null,
+        navigationDepth: Int = 0,
+    ): String {
+        val currentPath = currentURL?.removePrefix(BASE_ORIGIN)?.substringBefore('?')
+        if (route == ShowcaseRoute.NAVIGATION) {
+            return when (currentPath) {
+                NavigationFixtures.DETAIL_1_PATH -> NavigationFixtures.detail1VML(navigationDepth.coerceAtLeast(1))
+                NavigationFixtures.DETAIL_2_PATH -> NavigationFixtures.detail2VML(navigationDepth.coerceAtLeast(1))
+                else -> NavigationFixtures.navigationRootVML(navigationDepth.coerceAtLeast(0))
+            }
+        }
+        return when (route) {
+            ShowcaseRoute.COUNTER -> CoreFixtures.counterVML
+            ShowcaseRoute.DEVICE_NATIVE -> CoreFixtures.deviceNativeVML(
+                profile = profile,
+                acceptHeader = profile.acceptHeaderValue,
+                actionCount = deviceNativeActionCount,
+            )
+            ShowcaseRoute.TYPOGRAPHY -> CoreFixtures.typographyVML
+            ShowcaseRoute.VSS_STYLESHEETS -> VSSFixtures.vssStylesheetsVML
+            ShowcaseRoute.BUTTONS_AND_CHIPS -> CoreFixtures.buttonsAndChipsVML
+            ShowcaseRoute.FORMS -> CoreFixtures.formsVML
+            ShowcaseRoute.INDICATORS -> CoreFixtures.indicatorsVML
+            ShowcaseRoute.LAYOUT_AND_GRIDS -> LayoutAndMediaFixtures.layoutAndGridsVML
+            ShowcaseRoute.COLLECTIONS -> LayoutAndMediaFixtures.collectionsVML(
+                selectedTabIndex = collectionsTabIndex,
+                filterOnlyCore = collectionsFilterCoreOnly,
+            )
+            ShowcaseRoute.GRAPHICS_AND_EFFECTS -> LayoutAndMediaFixtures.graphicsAndEffectsVML
+            ShowcaseRoute.ANIMATIONS -> AnimationsFixtures.animationsVML
+            ShowcaseRoute.IMAGES_AND_MEDIA -> MediaFixtures.imagesAndMediaVML
+            ShowcaseRoute.NAVIGATION -> NavigationFixtures.navigationRootVML(navigationDepth.coerceAtLeast(0))
+            ShowcaseRoute.LIFECYCLE_AND_PWA -> RuntimeFixtures.lifecycleAndPWAVML
+            ShowcaseRoute.RESILIENCY_LAB -> RuntimeFixtures.resiliencyLabVML
+            ShowcaseRoute.BENCHMARK -> RuntimeFixtures.benchmarkVML
+        }
     }
 }

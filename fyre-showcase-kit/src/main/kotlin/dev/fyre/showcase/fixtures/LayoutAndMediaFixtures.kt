@@ -1,25 +1,25 @@
 package dev.fyre.showcase.fixtures
 
 /**
- * Layout, Collections, Graphics & Animations fixtures (`Stacks, Flow & Cards`,
- * `Lists, Tabs & Grids`, and `Shapes, Gradients & Motion`).
+ * Layout, Collections, and Shapes/Colors/Effects fixtures (`Stacks, Grids & Adaptive`,
+ * `Lists, Tabs & Grids`, and `Shapes, Colors & Effects`).
  */
 object LayoutAndMediaFixtures {
 
-    // MARK: - 8. Stacks, Flow & Cards (/layout)
+    // MARK: - 8. Stacks, Grids & Adaptive (/layout)
 
     val layoutAndGridsVML: String = """
         <!doctype jetpack+vml>
         <vml>
             <head>
-                <title>Stacks, Flow &amp; Cards</title>
+                <title>Stacks, Grids &amp; Adaptive</title>
             </head>
             <body>
                 <Column spacing="16.dp" style="fillMaxSize().verticalScroll().padding(16.dp)">
                     <Column spacing="6.dp" style="fillMaxWidth()">
                         <Row spacing="10.dp" verticalAlignment="CenterVertically">
                             <Icon name="Layers" tint="#059669" contentDescription="Layout" />
-                            <Text textStyle="headlineSmall" fontWeight="Bold">Stacks, Flow &amp; Cards</Text>
+                            <Text textStyle="headlineSmall" fontWeight="Bold">Stacks, Grids &amp; Adaptive</Text>
                         </Row>
                         <Text textStyle="bodyMedium" color="#64748b">Compose Column, Row, Box overlay alignment, FlowRow wrapping, proportional weight(), Surface, and Material 3 Card tiers.</Text>
                     </Column>
@@ -233,22 +233,22 @@ object LayoutAndMediaFixtures {
         """.trimIndent()
     }
 
-    // MARK: - 10. Shapes, Gradients & Motion (/graphics)
+    // MARK: - 10. Shapes, Colors & Effects (/graphics)
 
-    val graphicsAndAnimationsVML: String = """
+    val graphicsAndEffectsVML: String = """
         <!doctype jetpack+vml>
         <vml>
             <head>
-                <title>Shapes, Gradients &amp; Motion</title>
+                <title>Shapes, Colors &amp; Effects</title>
             </head>
             <body>
                 <Column spacing="16.dp" style="fillMaxSize().verticalScroll().padding(16.dp)">
                     <Column spacing="6.dp" style="fillMaxWidth()">
                         <Row spacing="10.dp" verticalAlignment="CenterVertically">
                             <Icon name="Palette" tint="#db2777" contentDescription="Graphics" />
-                            <Text textStyle="headlineSmall" fontWeight="Bold">Shapes, Gradients &amp; Motion</Text>
+                            <Text textStyle="headlineSmall" fontWeight="Bold">Shapes, Colors &amp; Effects</Text>
                         </Row>
-                        <Text textStyle="bodyMedium" color="#64748b">Declarative Compose shapes, Brush.linearGradient surfaces, geometric transforms, AnimatedVisibility, and Crossfade.</Text>
+                        <Text textStyle="bodyMedium" color="#64748b">Declarative Compose shapes, multi-stop Brush gradients, live interactive rotation/scale/opacity transforms, color swatches, and layered surface elevations.</Text>
                     </Column>
 
                     <ElevatedCard style="fillMaxWidth()">
@@ -272,16 +272,97 @@ object LayoutAndMediaFixtures {
                                     <Text textStyle="labelSmall" color="#64748b">Capsule</Text>
                                 </Column>
                             </Row>
+                            <HorizontalDivider />
+                            <Row spacing="14.dp" verticalAlignment="CenterVertically" horizontalArrangement="SpaceEvenly" style="fillMaxWidth()">
+                                <Column spacing="4.dp" horizontalAlignment="CenterHorizontally">
+                                    <Circle stroke="#7c3aed" strokeWidth="3.dp" style="size(44.dp)" />
+                                    <Text textStyle="labelSmall" color="#64748b">Stroke Circle</Text>
+                                </Column>
+                                <Column spacing="4.dp" horizontalAlignment="CenterHorizontally">
+                                    <RoundedRectangle cornerRadius="12.dp" stroke="#ea580c" strokeWidth="3.dp" style="size(44.dp)" />
+                                    <Text textStyle="labelSmall" color="#64748b">Stroke Rect</Text>
+                                </Column>
+                                <Column spacing="4.dp" horizontalAlignment="CenterHorizontally">
+                                    <Capsule stroke="#0d9488" strokeWidth="3.dp" style="width(72.dp).height(32.dp)" />
+                                    <Text textStyle="labelSmall" color="#64748b">Stroke Pill</Text>
+                                </Column>
+                            </Row>
+                        </Column>
+                    </ElevatedCard>
+
+                    <ElevatedCard style="fillMaxWidth()">
+                        <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="titleMedium" fontWeight="Bold">Visual Effects Playground</Text>
+                                <OutlinedButton id="btn-gfx-reset">Reset</OutlinedButton>
+                            </Row>
+                            <Box contentAlignment="Center" style="fillMaxWidth().height(156.dp)">
+                                <Box id="gfx-fx-card" contentAlignment="Center" style="width(220.dp).height(112.dp).rotate(0f).scale(1f).alpha(1f).shadow(elevation = 8.dp, shape = RoundedCornerShape(18.dp)).background(Brush.linearGradient([#4f46e5, #9333ea, #db2777]), RoundedCornerShape(18.dp)).padding(16.dp)">
+                                    <Column spacing="4.dp" horizontalAlignment="CenterHorizontally">
+                                        <Icon name="Palette" tint="#ffffff" contentDescription="Effect preview" />
+                                        <Text textStyle="titleSmall" fontWeight="Bold" color="#ffffff">Live Effect Preview</Text>
+                                        <Text textStyle="bodySmall" color="#f5d0fe" textAlign="Center">Adjust rotation, scale &amp; alpha.</Text>
+                                    </Column>
+                                </Box>
+                            </Box>
+                            <Column spacing="4.dp" style="fillMaxWidth()">
+                                <Row horizontalArrangement="SpaceBetween" style="fillMaxWidth()">
+                                    <Text textStyle="labelMedium" fontWeight="SemiBold">Rotation</Text>
+                                    <Text id="gfx-rotation-val" fontFamily="Monospace" textStyle="labelMedium" color="#db2777">0°</Text>
+                                </Row>
+                                <Slider id="gfx-rotation-slider" value="0" min="-180" max="180" step="15" style="fillMaxWidth()" />
+                            </Column>
+                            <Column spacing="4.dp" style="fillMaxWidth()">
+                                <Row horizontalArrangement="SpaceBetween" style="fillMaxWidth()">
+                                    <Text textStyle="labelMedium" fontWeight="SemiBold">Scale</Text>
+                                    <Text id="gfx-scale-val" fontFamily="Monospace" textStyle="labelMedium" color="#db2777">100%</Text>
+                                </Row>
+                                <Slider id="gfx-scale-slider" value="100" min="60" max="125" step="5" style="fillMaxWidth()" />
+                            </Column>
+                            <Column spacing="4.dp" style="fillMaxWidth()">
+                                <Row horizontalArrangement="SpaceBetween" style="fillMaxWidth()">
+                                    <Text textStyle="labelMedium" fontWeight="SemiBold">Opacity (alpha)</Text>
+                                    <Text id="gfx-alpha-val" fontFamily="Monospace" textStyle="labelMedium" color="#db2777">100%</Text>
+                                </Row>
+                                <Slider id="gfx-alpha-slider" value="100" min="20" max="100" step="5" style="fillMaxWidth()" />
+                            </Column>
                         </Column>
                     </ElevatedCard>
 
                     <OutlinedCard style="fillMaxWidth()">
                         <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
-                            <Text textStyle="titleMedium" fontWeight="Bold">Brush.linearGradient &amp; Transforms</Text>
-                            <Box contentAlignment="Center" style="fillMaxWidth().height(84.dp).shadow(elevation = 6.dp, shape = RoundedCornerShape(16.dp)).background(Brush.linearGradient([#4f46e5, #db2777, #f59e0b]), RoundedCornerShape(16.dp))">
+                            <Text textStyle="titleMedium" fontWeight="Bold">Brush Gradients &amp; Color Swatches</Text>
+                            <Box contentAlignment="Center" style="fillMaxWidth().height(76.dp).shadow(elevation = 6.dp, shape = RoundedCornerShape(16.dp)).background(Brush.linearGradient([#4f46e5, #db2777, #f59e0b]), RoundedCornerShape(16.dp))">
                                 <Text textStyle="titleMedium" fontWeight="Bold" color="#ffffff">Multi-Stop Linear Gradient</Text>
                             </Box>
-                            <Row spacing="16.dp" horizontalArrangement="SpaceEvenly" verticalAlignment="CenterVertically" style="fillMaxWidth().padding(vertical = 8.dp)">
+                            <Box contentAlignment="Center" style="fillMaxWidth().height(64.dp).background(Brush.linearGradient([#0ea5e9, #10b981, #84cc16]), RoundedCornerShape(16.dp))">
+                                <Text textStyle="titleSmall" fontWeight="Bold" color="#ffffff">Aurora Spectrum Brush</Text>
+                            </Box>
+                            <Row spacing="10.dp" style="fillMaxWidth()">
+                                <Column spacing="4.dp" horizontalAlignment="CenterHorizontally" style="weight(1f)">
+                                    <RoundedRectangle cornerRadius="10.dp" fill="#2563eb" style="fillMaxWidth().height(40.dp)" />
+                                    <Text textStyle="labelSmall" fontFamily="Monospace">#2563eb</Text>
+                                </Column>
+                                <Column spacing="4.dp" horizontalAlignment="CenterHorizontally" style="weight(1f)">
+                                    <RoundedRectangle cornerRadius="10.dp" fill="#db2777" style="fillMaxWidth().height(40.dp)" />
+                                    <Text textStyle="labelSmall" fontFamily="Monospace">#db2777</Text>
+                                </Column>
+                                <Column spacing="4.dp" horizontalAlignment="CenterHorizontally" style="weight(1f)">
+                                    <RoundedRectangle cornerRadius="10.dp" fill="#10b981" style="fillMaxWidth().height(40.dp)" />
+                                    <Text textStyle="labelSmall" fontFamily="Monospace">#10b981</Text>
+                                </Column>
+                                <Column spacing="4.dp" horizontalAlignment="CenterHorizontally" style="weight(1f)">
+                                    <RoundedRectangle cornerRadius="10.dp" fill="#f59e0b" style="fillMaxWidth().height(40.dp)" />
+                                    <Text textStyle="labelSmall" fontFamily="Monospace">#f59e0b</Text>
+                                </Column>
+                            </Row>
+                        </Column>
+                    </OutlinedCard>
+
+                    <OutlinedCard style="fillMaxWidth()">
+                        <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
+                            <Text textStyle="titleMedium" fontWeight="Bold">Static Transform &amp; Elevation Tiles</Text>
+                            <Row spacing="14.dp" horizontalArrangement="SpaceEvenly" verticalAlignment="CenterVertically" style="fillMaxWidth().padding(vertical = 8.dp)">
                                 <Box contentAlignment="Center" style="size(64.dp).rotate(12f).background(#6366f1, RoundedCornerShape(12.dp))">
                                     <Text textStyle="labelSmall" fontWeight="Bold" color="#ffffff">rotate</Text>
                                 </Box>
@@ -295,56 +376,6 @@ object LayoutAndMediaFixtures {
                                     <Text textStyle="labelSmall" fontWeight="Bold" color="#ffffff">shadow</Text>
                                 </Box>
                             </Row>
-                        </Column>
-                    </OutlinedCard>
-
-                    <ElevatedCard style="fillMaxWidth()">
-                        <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
-                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
-                                <Text textStyle="titleMedium" fontWeight="Bold">AnimatedVisibility</Text>
-                                <FilledTonalButton id="btn-gfx-toggle-visibility">
-                                    <Text id="btn-gfx-visibility-label">Hide Banner</Text>
-                                </FilledTonalButton>
-                            </Row>
-                            <AnimatedVisibility id="gfx-animated-visibility" visible="true" durationMillis="280" enter="scale" exit="fade">
-                                <Box style="fillMaxWidth().background(Brush.linearGradient([#0ea5e9, #6366f1]), RoundedCornerShape(14.dp)).padding(16.dp)">
-                                    <Row spacing="10.dp" verticalAlignment="CenterVertically">
-                                        <Icon name="AutoAwesome" tint="#ffffff" contentDescription="Animated" />
-                                        <Text color="#ffffff" fontWeight="SemiBold">Smooth scale + fade AnimatedVisibility driven by RenderOp.SetAttribute!</Text>
-                                    </Row>
-                                </Box>
-                            </AnimatedVisibility>
-                        </Column>
-                    </ElevatedCard>
-
-                    <OutlinedCard style="fillMaxWidth()">
-                        <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
-                            <Text textStyle="titleMedium" fontWeight="Bold">Crossfade Scenes</Text>
-                            <FlowRow spacing="8.dp" verticalSpacing="8.dp">
-                                <FilledTonalButton id="btn-gfx-scene-aurora">Aurora</FilledTonalButton>
-                                <FilledTonalButton id="btn-gfx-scene-sunset">Sunset</FilledTonalButton>
-                                <FilledTonalButton id="btn-gfx-scene-emerald">Emerald</FilledTonalButton>
-                            </FlowRow>
-                            <Crossfade id="gfx-crossfade" targetState="aurora" durationMillis="300" style="fillMaxWidth()">
-                                <Box state="aurora" style="fillMaxWidth().background(Brush.linearGradient([#312e81, #06b6d4]), RoundedCornerShape(14.dp)).padding(18.dp)">
-                                    <Column spacing="4.dp">
-                                        <Text textStyle="titleMedium" fontWeight="Bold" color="#ffffff">Aurora Scene</Text>
-                                        <Text textStyle="bodySmall" color="#cffafe">Indigo to cyan gradient crossfade target.</Text>
-                                    </Column>
-                                </Box>
-                                <Box state="sunset" style="fillMaxWidth().background(Brush.linearGradient([#be123c, #f97316]), RoundedCornerShape(14.dp)).padding(18.dp)">
-                                    <Column spacing="4.dp">
-                                        <Text textStyle="titleMedium" fontWeight="Bold" color="#ffffff">Sunset Scene</Text>
-                                        <Text textStyle="bodySmall" color="#ffedd5">Rose to tangerine gradient crossfade target.</Text>
-                                    </Column>
-                                </Box>
-                                <Box state="emerald" style="fillMaxWidth().background(Brush.linearGradient([#065f46, #10b981]), RoundedCornerShape(14.dp)).padding(18.dp)">
-                                    <Column spacing="4.dp">
-                                        <Text textStyle="titleMedium" fontWeight="Bold" color="#ffffff">Emerald Scene</Text>
-                                        <Text textStyle="bodySmall" color="#d1fae5">Deep pine to emerald gradient crossfade target.</Text>
-                                    </Column>
-                                </Box>
-                            </Crossfade>
                         </Column>
                     </OutlinedCard>
                 </Column>

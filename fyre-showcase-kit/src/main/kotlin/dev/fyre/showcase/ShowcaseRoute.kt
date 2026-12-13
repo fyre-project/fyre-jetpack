@@ -3,10 +3,14 @@ package dev.fyre.showcase
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Exposure
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SmartButton
 import androidx.compose.material.icons.filled.Speed
@@ -17,21 +21,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import dev.fyre.showcase.fixtures.ShowcaseFixtures
 
-/** Logical catalog groupings for the Fyre Jetpack Showcase navigation shell. */
+/** Logical catalog groupings for the 16-screen Fyre Jetpack Showcase navigation shell. */
 enum class ShowcaseSection(val title: String) {
     GETTING_STARTED("Getting Started"),
     CONTROLS_AND_INPUT("Controls & Input"),
     LAYOUT_AND_COLLECTIONS("Layout & Collections"),
-    DRAWING_AND_MOTION("Drawing & Motion"),
-    RUNTIME_AND_RESILIENCY("Runtime & Resiliency");
+    DRAWING_AND_MEDIA("Drawing & Media"),
+    NAVIGATION_AND_RUNTIME("Navigation & Runtime");
 
     val routes: List<ShowcaseRoute>
         get() = ShowcaseRoute.entries.filter { it.section == this }
 }
 
 /**
- * 12 curated Material 3 interactive showcase screens demonstrating `:fyre-jetpack` and
- * `:fyre-bridge` (`text/jetpack+vml` & `text/jetpack+vss`).
+ * 16 curated Material 3 interactive showcase screens demonstrating `:fyre-jetpack` and
+ * `:fyre-bridge` (`text/jetpack+vml` & `text/jetpack+vss`) at full parity with the
+ * Fyre SwiftUI Showcase.
  */
 enum class ShowcaseRoute(
     val path: String,
@@ -60,8 +65,8 @@ enum class ShowcaseRoute(
     TYPOGRAPHY(
         path = "/typography",
         section = ShowcaseSection.GETTING_STARTED,
-        title = "Typography & @font-face",
-        subtitle = "Material 3 type scale, weights, decorations & custom fonts",
+        title = "Typography, Web Fonts & Formatters",
+        subtitle = "Google Fonts .ttf, inline spans, Markdown, formatters & live dates",
         icon = Icons.Filled.TextFields,
         accentColor = Color(0xFF7C3AED),
     ),
@@ -76,8 +81,8 @@ enum class ShowcaseRoute(
     BUTTONS_AND_CHIPS(
         path = "/buttons",
         section = ShowcaseSection.CONTROLS_AND_INPUT,
-        title = "Buttons, Chips & Actions",
-        subtitle = "Material 3 buttons, FABs, chips & alert/confirm/prompt dialogs",
+        title = "Buttons, Chips & Menus",
+        subtitle = "Material 3 buttons, FABs, chips, DropdownMenu & modal dialogs",
         icon = Icons.Filled.SmartButton,
         accentColor = Color(0xFF0284C7),
     ),
@@ -92,7 +97,7 @@ enum class ShowcaseRoute(
     INDICATORS(
         path = "/indicators",
         section = ShowcaseSection.CONTROLS_AND_INPUT,
-        title = "Indicators & Progress",
+        title = "Indicators & States",
         subtitle = "Linear & circular progress, badges & live step controls",
         icon = Icons.Filled.Speed,
         accentColor = Color(0xFF16A34A),
@@ -100,7 +105,7 @@ enum class ShowcaseRoute(
     LAYOUT_AND_GRIDS(
         path = "/layout",
         section = ShowcaseSection.LAYOUT_AND_COLLECTIONS,
-        title = "Stacks, Flow & Cards",
+        title = "Stacks, Grids & Adaptive",
         subtitle = "Column, Row, Box, FlowRow, Surface, Cards & weight()",
         icon = Icons.Filled.Dashboard,
         accentColor = Color(0xFF059669),
@@ -113,29 +118,61 @@ enum class ShowcaseRoute(
         icon = Icons.AutoMirrored.Filled.FormatListBulleted,
         accentColor = Color(0xFFB45309),
     ),
-    GRAPHICS_AND_ANIMATIONS(
+    GRAPHICS_AND_EFFECTS(
         path = "/graphics",
-        section = ShowcaseSection.DRAWING_AND_MOTION,
-        title = "Shapes, Gradients & Motion",
-        subtitle = "Shapes, Brush gradients, transforms, AnimatedVisibility & Crossfade",
-        icon = Icons.Filled.AutoAwesome,
+        section = ShowcaseSection.DRAWING_AND_MEDIA,
+        title = "Shapes, Colors & Effects",
+        subtitle = "Declarative shapes, Brush gradients, color swatches & live transforms",
+        icon = Icons.Filled.Palette,
         accentColor = Color(0xFFDB2777),
+    ),
+    ANIMATIONS(
+        path = "/animations",
+        section = ShowcaseSection.DRAWING_AND_MEDIA,
+        title = "Animations & Motion",
+        subtitle = "5-curve race, wave stagger, 3D flip, KeyframeAnimator, PhaseAnimator & counter",
+        icon = Icons.Filled.AutoAwesome,
+        accentColor = Color(0xFF4F46E5),
+    ),
+    IMAGES_AND_MEDIA(
+        path = "/media",
+        section = ShowcaseSection.DRAWING_AND_MEDIA,
+        title = "Images, Icons & AsyncImage",
+        subtitle = "24 Material Icons, procedural AsyncImage phases & ContentScale modes",
+        icon = Icons.Filled.Image,
+        accentColor = Color(0xFFEA580C),
+    ),
+    NAVIGATION(
+        path = "/navigation",
+        section = ShowcaseSection.NAVIGATION_AND_RUNTIME,
+        title = "Navigation, Sheets & Dialogs",
+        subtitle = "History push/pop/popToRoot, ModalBottomSheet, FullScreenDialog & dialogs",
+        icon = Icons.Filled.Layers,
+        accentColor = Color(0xFF0D9488),
     ),
     LIFECYCLE_AND_PWA(
         path = "/lifecycle",
-        section = ShowcaseSection.RUNTIME_AND_RESILIENCY,
+        section = ShowcaseSection.NAVIGATION_AND_RUNTIME,
         title = "Lifecycle & PWA",
         subtitle = "VML <head> templates, offline cache & HTTP 503 error recovery",
         icon = Icons.Filled.WifiTethering,
         accentColor = Color(0xFF9333EA),
     ),
-    RESILIENCY_AND_BENCHMARK(
+    RESILIENCY_LAB(
         path = "/resiliency",
-        section = ShowcaseSection.RUNTIME_AND_RESILIENCY,
-        title = "Resiliency & Benchmark",
-        subtitle = "Fault-isolated bad markup injection + 200-op burst latency HUD",
+        section = ShowcaseSection.NAVIGATION_AND_RUNTIME,
+        title = "Resiliency & Diagnostics",
+        subtitle = "Fault-isolated bad tags, casing typos, invalid modifiers & NaN sliders",
         icon = Icons.Filled.Shield,
         accentColor = Color(0xFFDC2626),
+    ),
+    BENCHMARK(
+        path = "/benchmark",
+        section = ShowcaseSection.NAVIGATION_AND_RUNTIME,
+        title = "Live Burst Benchmark",
+        subtitle = "200-op RenderCommit burst throughput & nearest-rank p50/p95 telemetry",
+        icon = Icons.Filled.Bolt,
+        accentColor = Color(0xFFD97706),
     );
 
     val url: String

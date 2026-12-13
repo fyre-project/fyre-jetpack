@@ -282,48 +282,126 @@ object CoreFixtures {
         """.trimIndent()
     }
 
-    // MARK: - 3. Typography & @font-face (/typography)
+    // MARK: - 3. Typography, Web Fonts & Formatters (/typography)
 
     val typographyVML: String = """
         <!doctype jetpack+vml>
         <vml>
             <head>
-                <title>Typography &amp; @font-face</title>
-                <FontFace family="FyreEditorial" src="https://fonts.fyre.local/editorial.ttf" weight="400" style="normal" display="swap" />
-                <FontFace family="FyreTypewriter" src="https://fonts.fyre.local/typewriter.ttf" weight="400" style="normal" display="swap" />
+                <title>Typography, Web Fonts &amp; Formatters</title>
             </head>
             <body>
                 <Column spacing="16.dp" style="fillMaxSize().verticalScroll().padding(16.dp)">
                     <Column spacing="6.dp" style="fillMaxWidth()">
                         <Row spacing="10.dp" verticalAlignment="CenterVertically">
                             <Icon name="Edit" tint="#7c3aed" contentDescription="Typography" />
-                            <Text textStyle="headlineSmall" fontWeight="Bold">Typography &amp; @font-face</Text>
+                            <Text textStyle="headlineSmall" fontWeight="Bold">Typography, Web Fonts &amp; Formatters</Text>
                         </Row>
-                        <Text textStyle="bodyMedium" color="#64748b">Material 3 type scale, weights, italic &amp; underline decorations, alignment, ellipsis truncation, and live @font-face / &lt;FontFace&gt; resolution.</Text>
+                        <Text textStyle="bodyMedium" color="#64748b">Remote @font-face &amp; live HTTPS Google Fonts (.ttf), nested inline Text + Icon spans, AnnotatedString Markdown, number/currency/date formatters, tabular figures, and Material 3 type scale.</Text>
                     </Column>
 
                     <ElevatedCard style="fillMaxWidth()">
                         <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
                             <Row spacing="8.dp" verticalAlignment="CenterVertically" style="fillMaxWidth()">
-                                <Text textStyle="titleMedium" fontWeight="Bold" style="weight(1f)">Custom &lt;FontFace&gt; &amp; Families</Text>
+                                <Text textStyle="titleMedium" fontWeight="Bold" style="weight(1f)">Remote Web Fonts (@font-face)</Text>
                                 <Surface color="#ede9fe" shape="CircleShape">
-                                    <Text id="typo-font-badge" textStyle="labelSmall" fontWeight="Bold" color="#7c3aed" style="padding(horizontal = 10.dp, vertical = 4.dp)">FyreEditorial</Text>
+                                    <Text id="font-remote-badge" fontFamily="Monospace" textStyle="labelSmall" fontWeight="Bold" color="#7c3aed" style="padding(horizontal = 10.dp, vertical = 4.dp)">fallback</Text>
                                 </Surface>
                             </Row>
+
+                            <Text textStyle="bodySmall" color="#64748b">Loads raw .ttf/.otf binaries via FyreFontResourceFetcher into FyreFontRegistry, caches to disk, and swaps live Compose Text with zero reload.</Text>
+
                             <Surface color="#f5f3ff" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
                                 <Column spacing="8.dp" style="padding(14.dp)">
-                                    <Text id="typo-font-sample" fontFamily="FyreEditorial" fontSize="24.sp" color="#1e1b4b">The quick brown fox jumps over the lazy dog.</Text>
-                                    <Text fontFamily="FyreTypewriter" fontSize="14.sp" color="#4f46e5">val swap = FyreFontRegistry.resolve("FyreTypewriter")</Text>
+                                    <Text id="font-editorial-sample" fontFamily="FyreEditorial" fontSize="24.sp" color="#1e1b4b">The quick brown fox jumps over the lazy dog.</Text>
+                                    <Text id="font-editorial-italic-sample" fontFamily="FyreEditorial" fontStyle="Italic" fontSize="16.sp" color="#475569">Italic alias resolved smoothly via CSS Fonts Level 4 matching.</Text>
+                                    <Text id="font-typewriter-sample" fontFamily="FyreTypewriter" fontSize="15.sp" color="#4f46e5">val swap = FyreFontRegistry.resolve("FyreTypewriter")</Text>
+                                    <Text textStyle="bodyMedium" color="#475569">Inline spans swap live: <Text fontFamily="FyreEditorial" fontSize="17.sp" color="#1e1b4b">FyreEditorial</Text> + <Text fontFamily="FyreTypewriter" fontSize="15.sp" color="#4f46e5">FyreTypewriter</Text>.</Text>
                                 </Column>
                             </Surface>
+
                             <FlowRow spacing="8.dp" verticalSpacing="8.dp">
-                                <FilledTonalButton id="btn-typo-editorial">FyreEditorial</FilledTonalButton>
-                                <FilledTonalButton id="btn-typo-typewriter">FyreTypewriter</FilledTonalButton>
-                                <OutlinedButton id="btn-typo-serif">Serif</OutlinedButton>
-                                <OutlinedButton id="btn-typo-mono">Monospace</OutlinedButton>
+                                <Button id="btn-font-load-editorial">Fetch Editorial</Button>
+                                <FilledTonalButton id="btn-font-load-typewriter">Fetch Typewriter</FilledTonalButton>
+                                <OutlinedButton id="btn-font-reset">Reset Fonts</OutlinedButton>
                             </FlowRow>
+
+                            <HorizontalDivider />
+
+                            <Column spacing="10.dp" style="fillMaxWidth()">
+                                <Text textStyle="labelLarge" fontWeight="SemiBold" color="#4f46e5">Live HTTPS Web Fonts (Google Fonts .ttf -&gt; FyreRemoteCustom)</Text>
+                                <FlowRow spacing="8.dp" verticalSpacing="8.dp">
+                                    <FilledTonalButton id="btn-font-load-playfair">Playfair Display</FilledTonalButton>
+                                    <FilledTonalButton id="btn-font-load-jetbrains">JetBrains Mono</FilledTonalButton>
+                                    <FilledTonalButton id="btn-font-load-pacifico">Pacifico</FilledTonalButton>
+                                </FlowRow>
+                                <Row spacing="8.dp" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                    <OutlinedTextField id="font-custom-url" label="Custom .ttf / .otf URL" placeholder="https://.../Font-Regular.ttf" value="" singleLine="true" style="weight(1f)" />
+                                    <Button id="btn-font-load-url">Fetch URL</Button>
+                                </Row>
+                                <Surface color="#eef2ff" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
+                                    <Text id="font-custom-url-sample" fontFamily="FyreRemoteCustom" fontSize="24.sp" color="#1e1b4b" style="padding(14.dp)">Custom remote font preview — 0123456789</Text>
+                                </Surface>
+                            </Column>
+
+                            <Text id="font-remote-status" fontFamily="Monospace" textStyle="bodySmall" color="#64748b">Ready — tap Fetch Editorial, a Google Font preset, or any HTTPS .ttf/.otf URL to swap live.</Text>
                         </Column>
                     </ElevatedCard>
+
+                    <ElevatedCard style="fillMaxWidth()">
+                        <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
+                            <Text textStyle="titleMedium" fontWeight="Bold">Inline Composition &amp; Markdown</Text>
+                            <Text textStyle="labelMedium" color="#64748b">NESTED TEXT SPANS &amp; BASELINE ICONS</Text>
+                            <Text id="typo-inline-sample" textStyle="bodyLarge">Build native interfaces with <Text fontWeight="Bold" color="#2563eb">Fyre</Text> <Icon name="Bolt" tint="#ea580c" contentDescription="Fast" /> using <Text fontStyle="Italic" color="#7c3aed">nested Text spans</Text>, <Text style="textDecoration(Underline)" color="#0d9488">underlines</Text>, <Text style="textDecoration(LineThrough)" color="#64748b">revisions</Text>, and <Text fontFamily="Monospace" color="#db2777">inline code</Text>.</Text>
+                            <Text textStyle="bodyMedium" color="#475569">Direct inline <Icon name="AutoAwesome" tint="#7c3aed" contentDescription="Sparkles" /> Material Icons align cleanly on the <Text fontWeight="SemiBold" color="#0f172a">text baseline</Text>.</Text>
+                            <HorizontalDivider />
+                            <Text textStyle="labelMedium" color="#64748b">MARKDOWN ATTRIBUTE</Text>
+                            <Text id="typo-markdown-sample" textStyle="bodyLarge" markdown="Native **AnnotatedString** Markdown renders *italics*, **bold**, ~~strikethrough~~, `inline code`, and [Compose Docs](https://developer.android.com/compose)." />
+                        </Column>
+                    </ElevatedCard>
+
+                    <OutlinedCard style="fillMaxWidth()">
+                        <Column spacing="10.dp" style="fillMaxWidth().padding(16.dp)">
+                            <Text textStyle="titleMedium" fontWeight="Bold">Formatters &amp; Live Dates</Text>
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="bodyMedium" color="#64748b">Currency (USD)</Text>
+                                <Text id="typo-fmt-currency" format="currency" currencyCode="USD" value="1249.95" textStyle="bodyMedium" fontWeight="Bold" tabularFigures="true" />
+                            </Row>
+                            <HorizontalDivider />
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="bodyMedium" color="#64748b">Percent</Text>
+                                <Text id="typo-fmt-percent" format="percent" value="0.875" textStyle="bodyMedium" fontWeight="Bold" tabularFigures="true" />
+                            </Row>
+                            <HorizontalDivider />
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="bodyMedium" color="#64748b">Number</Text>
+                                <Text id="typo-fmt-number" format="number" value="1234567.89" textStyle="bodyMedium" fontWeight="Bold" tabularFigures="true" />
+                            </Row>
+                            <HorizontalDivider />
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="bodyMedium" color="#64748b">Relative Date</Text>
+                                <Text id="typo-date-relative" date="2026-12-12T20:00:00Z" dateStyle="relative" textStyle="bodyMedium" color="#2563eb" tabularFigures="true" />
+                            </Row>
+                            <HorizontalDivider />
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="bodyMedium" color="#64748b">Date Style</Text>
+                                <Text id="typo-date-full" date="2026-12-12T20:00:00Z" dateStyle="date" textStyle="bodyMedium" />
+                            </Row>
+                            <HorizontalDivider />
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="bodyMedium" color="#64748b">Time Style</Text>
+                                <Text id="typo-date-time" date="2026-12-12T20:00:00Z" dateStyle="time" textStyle="bodyMedium" tabularFigures="true" />
+                            </Row>
+                            <HorizontalDivider />
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="bodySmall" color="#64748b">Tabular Figures (tnum)</Text>
+                                <Column horizontalAlignment="End">
+                                    <Text id="typo-tabular-row-1" textStyle="bodyMedium" fontWeight="Bold" tabularFigures="true">01:23:45.678</Text>
+                                    <Text id="typo-tabular-row-2" textStyle="bodyMedium" fontWeight="Bold" tabularFigures="true">98:76:54.321</Text>
+                                </Column>
+                            </Row>
+                        </Column>
+                    </OutlinedCard>
 
                     <OutlinedCard style="fillMaxWidth()">
                         <Column spacing="10.dp" style="fillMaxWidth().padding(16.dp)">
@@ -384,28 +462,28 @@ object CoreFixtures {
         </vml>
     """.trimIndent()
 
-    // MARK: - 5. Buttons, Chips & Actions (/buttons)
+    // MARK: - 5. Buttons, Chips & Menus (/buttons)
 
     val buttonsAndChipsVML: String = """
         <!doctype jetpack+vml>
         <vml>
             <head>
-                <title>Buttons, Chips &amp; Actions</title>
+                <title>Buttons, Chips &amp; Menus</title>
             </head>
             <body>
                 <Column spacing="16.dp" style="fillMaxSize().verticalScroll().padding(16.dp)">
                     <Column spacing="6.dp" style="fillMaxWidth()">
                         <Row spacing="10.dp" verticalAlignment="CenterVertically">
                             <Icon name="AutoAwesome" tint="#0284c7" contentDescription="Buttons" />
-                            <Text textStyle="headlineSmall" fontWeight="Bold">Buttons, Chips &amp; Actions</Text>
+                            <Text textStyle="headlineSmall" fontWeight="Bold">Buttons, Chips &amp; Menus</Text>
                         </Row>
-                        <Text textStyle="bodyMedium" color="#64748b">All 6 Material 3 button tiers, chips, Floating Action Buttons, and native Alert/Confirm/Prompt modal dialogs.</Text>
+                        <Text textStyle="bodyMedium" color="#64748b">All 6 Material 3 button tiers, chips, Floating Action Buttons, DropdownMenu actions, and native Alert/Confirm/Prompt modal dialogs.</Text>
                     </Column>
 
                     <Surface color="#f0f9ff" shape="RoundedCornerShape(14.dp)" style="fillMaxWidth()">
                         <Row spacing="10.dp" verticalAlignment="CenterVertically" style="padding(14.dp)">
                             <Icon name="Notifications" tint="#0284c7" contentDescription="Action log" />
-                            <Text id="buttons-last-action" textStyle="bodyMedium" fontWeight="Medium" color="#0c4a6e" style="weight(1f)">Tap any button, chip, FAB, or dialog trigger below.</Text>
+                            <Text id="buttons-last-action" textStyle="bodyMedium" fontWeight="Medium" color="#0c4a6e" style="weight(1f)">Tap any button, chip, FAB, menu item, or dialog trigger below.</Text>
                         </Row>
                     </Surface>
 
@@ -425,7 +503,7 @@ object CoreFixtures {
 
                     <OutlinedCard style="fillMaxWidth()">
                         <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
-                            <Text textStyle="titleMedium" fontWeight="Bold">Chips &amp; Floating Action Buttons</Text>
+                            <Text textStyle="titleMedium" fontWeight="Bold">Chips, FABs &amp; DropdownMenu</Text>
                             <FlowRow spacing="8.dp" verticalSpacing="8.dp">
                                 <FilterChip id="chip-filter-compose" selected="true" label="Jetpack Compose">
                                     <Icon template="leadingIcon" name="Check" contentDescription="Selected" />
@@ -442,6 +520,26 @@ object CoreFixtures {
                                 <FloatingActionButton id="fab-demo-add" icon="Add" contentDescription="Create" />
                                 <ExtendedFloatingActionButton id="fab-demo-extended" icon="Send" text="Compose Diff" />
                             </Row>
+                            <HorizontalDivider />
+                            <Box>
+                                <FilledTonalButton id="btn-demo-menu-open">
+                                    <Row spacing="6.dp" verticalAlignment="CenterVertically">
+                                        <Text>Open Actions Menu</Text>
+                                        <Icon name="KeyboardArrowDown" contentDescription="Open menu" />
+                                    </Row>
+                                </FilledTonalButton>
+                                <DropdownMenu id="demo-dropdown-menu" expanded="false">
+                                    <DropdownMenuItem id="menu-item-share" text="Share Snapshot">
+                                        <Icon template="leadingIcon" name="Share" contentDescription="Share" />
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem id="menu-item-duplicate" text="Duplicate Card">
+                                        <Icon template="leadingIcon" name="Layers" contentDescription="Duplicate" />
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem id="menu-item-archive" text="Archive Item">
+                                        <Icon template="leadingIcon" name="Delete" tint="#dc2626" contentDescription="Archive" />
+                                    </DropdownMenuItem>
+                                </DropdownMenu>
+                            </Box>
                         </Column>
                     </OutlinedCard>
 
@@ -552,20 +650,20 @@ object CoreFixtures {
         </vml>
     """.trimIndent()
 
-    // MARK: - 7. Indicators & Progress (/indicators)
+    // MARK: - 7. Indicators & States (/indicators)
 
     val indicatorsVML: String = """
         <!doctype jetpack+vml>
         <vml>
             <head>
-                <title>Indicators &amp; Progress</title>
+                <title>Indicators &amp; States</title>
             </head>
             <body>
                 <Column spacing="16.dp" style="fillMaxSize().verticalScroll().padding(16.dp)">
                     <Column spacing="6.dp" style="fillMaxWidth()">
                         <Row spacing="10.dp" verticalAlignment="CenterVertically">
                             <Icon name="Speed" tint="#16a34a" contentDescription="Indicators" />
-                            <Text textStyle="headlineSmall" fontWeight="Bold">Indicators &amp; Progress</Text>
+                            <Text textStyle="headlineSmall" fontWeight="Bold">Indicators &amp; States</Text>
                         </Row>
                         <Text textStyle="bodyMedium" color="#64748b">Determinate and indeterminate Material 3 progress indicators paired with live Badge and BadgedBox counters.</Text>
                     </Column>

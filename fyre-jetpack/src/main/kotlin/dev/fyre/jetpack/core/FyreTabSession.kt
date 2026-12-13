@@ -1,6 +1,7 @@
 package dev.fyre.jetpack.core
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.fyre.bridge.FyreCSSEnv
@@ -57,6 +58,9 @@ class FyreTabSession(
         private set
 
     var canGoForward: Boolean by mutableStateOf(false)
+        private set
+
+    var historyDepth: Int by mutableIntStateOf(0)
         private set
 
     var hasRenderedBody: Boolean by mutableStateOf(false)
@@ -131,6 +135,16 @@ class FyreTabSession(
 
     fun goForward() {
         launchHostCall { engine.host.goForward(tabID) }
+    }
+
+    fun goHistory(delta: Int) {
+        launchHostCall { engine.host.goHistory(tabID, delta) }
+    }
+
+    fun popToRoot() {
+        if (historyDepth > 0) {
+            goHistory(-historyDepth)
+        }
     }
 
     /**
@@ -290,9 +304,20 @@ class FyreTabSession(
         lastNavigationFailure = null
 
         when (event.kind) {
-            FyreNavigationKind.COMMITTED, FyreNavigationKind.SAME_DOCUMENT_PUSH -> {
-                currentHistoryIndex = event.entryIndex.coerceAtLeast(currentHistoryIndex + 1)
-                historyEntriesCount = maxOf(historyEntriesCount, currentHistoryIndex + 1)
+            FyreNavigationKind.COMMITTED -> {
+                val targetIdx = event.entryIndex.coerceAtLeast(0)
+                if (targetIdx > currentHistoryIndex) {
+                    historyEntriesCount = targetIdx + 1
+                } else {
+                    historyEntriesCount = maxOf(historyEntriesCount, targetIdx + 1)
+                }
+                currentHistoryIndex = targetIdx
+            }
+
+            FyreNavigationKind.SAME_DOCUMENT_PUSH -> {
+                val targetIdx = event.entryIndex.coerceAtLeast(currentHistoryIndex + 1)
+                currentHistoryIndex = targetIdx
+                historyEntriesCount = targetIdx + 1
             }
 
             FyreNavigationKind.SAME_DOCUMENT_REPLACE -> {
@@ -306,6 +331,7 @@ class FyreTabSession(
             }
         }
 
+        historyDepth = currentHistoryIndex.coerceAtLeast(0)
         canGoBack = currentHistoryIndex > 0
         canGoForward = currentHistoryIndex >= 0 && currentHistoryIndex + 1 < historyEntriesCount
     }

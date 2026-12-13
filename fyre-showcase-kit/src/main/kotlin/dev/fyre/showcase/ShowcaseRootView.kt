@@ -61,11 +61,12 @@ import dev.fyre.bridge.FyreConnectionState
 import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.jetpack.core.FyreTabSession
 import dev.fyre.jetpack.core.FyreView
+import dev.fyre.showcase.fixtures.ShowcaseFixtures
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Adaptive Material 3 root UI for the 12-screen Fyre Jetpack Showcase.
+ * Adaptive Material 3 root UI for the 16-screen Fyre Jetpack Showcase.
  *
  * - Wide screens (`>= 840dp`): permanent navigation drawer + live detail canvas.
  * - Compact screens (`< 840dp`): `ModalNavigationDrawer` + Material 3 `TopAppBar`.
@@ -197,8 +198,12 @@ private fun ShowcaseDetailScaffold(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val displayPath = session?.currentURL
+                            ?.removePrefix(ShowcaseFixtures.BASE_ORIGIN)
+                            ?.ifBlank { route.path }
+                            ?: route.path
                         Text(
-                            text = route.path,
+                            text = displayPath,
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -496,8 +501,14 @@ private fun ShowcaseStatusBar(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val displayPath = session?.currentURL
+                ?.removePrefix(ShowcaseFixtures.BASE_ORIGIN)
+                ?.ifBlank { route.path }
+                ?: route.path
+            val depth = session?.historyDepth ?: 0
+            val stackSuffix = if (depth > 0) " · stack: $depth" else ""
             Text(
-                text = "${route.path} · ${session?.store?.nodeCount ?: 0} nodes",
+                text = "$displayPath · ${session?.store?.nodeCount ?: 0} nodes$stackSuffix",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

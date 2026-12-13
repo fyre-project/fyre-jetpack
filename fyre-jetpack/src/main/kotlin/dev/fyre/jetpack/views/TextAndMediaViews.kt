@@ -5,9 +5,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -96,22 +99,41 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import dev.fyre.bridge.FyreFontDisplay
+import dev.fyre.bridge.FyreFontFaceDescriptor
 import dev.fyre.bridge.FyreFontStyle
 import dev.fyre.bridge.FyreFontWeight
+import dev.fyre.bridge.FyreNodeKind
+import dev.fyre.bridge.LocalVMLParser
+import dev.fyre.jetpack.core.FyreEngine
 import dev.fyre.jetpack.core.FyreImageLoadState
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.LocalFyreEngine
 import dev.fyre.jetpack.core.LocalFyreLifecycleContext
+import dev.fyre.jetpack.core.LocalFyreModifierParser
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
 import dev.fyre.jetpack.modifiers.FyreResolvedStyle
+import dev.fyre.jetpack.modifiers.ModifierParser
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseColorString
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseDpString
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseFontStyleName
@@ -120,11 +142,25 @@ import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseSpString
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseTextAlignName
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseTextOverflowName
 import dev.fyre.jetpack.registry.FyreElementRegistry
+import java.text.NumberFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Currency
+import java.util.Locale
+import kotlin.math.abs
 
 /** Text, Material Icons, AsyncImage/Image, and declarative Shape views for Jetpack Compose VML. */
 object TextAndMediaViews {
 
     fun register(registry: FyreElementRegistry) {
+        registry.registerElement("FontFace") { node, _, _ ->
+            RenderFontFace(node = node)
+        }
+
         registry.registerElement("Text") { node, modifier, resolvedStyle ->
             RenderText(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
         }
@@ -193,6 +229,31 @@ object TextAndMediaViews {
     }
 
     @Composable
+    private fun RenderFontFace(node: FyreNode) {
+        val engine = LocalFyreEngine.current
+        val session = LocalFyreSession.current
+        val family = node.attributeValue("family")?.trim()
+        val src = (node.attributeValue("src") ?: node.attributeValue("url"))?.trim()
+        val weightRaw = node.attributeValue("weight")
+        val styleRaw = node.attributeValue("fontStyle") ?: node.attributeValue("style")
+        val displayRaw = node.attributeValue("display")
+        val baseURL = session?.currentURL
+
+        LaunchedEffect(engine, family, src, weightRaw, styleRaw, displayRaw, baseURL) {
+            if (engine != null && !family.isNullOrEmpty() && !src.isNullOrEmpty()) {
+                val descriptor = FyreFontFaceDescriptor(
+                    family = family,
+                    sourceURL = src,
+                    weight = FyreFontWeight.parse(weightRaw),
+                    style = FyreFontStyle.parse(styleRaw),
+                    display = FyreFontDisplay.parse(displayRaw),
+                )
+                engine.fontRegistry.register(descriptor, baseURL)
+            }
+        }
+    }
+
+    @Composable
     private fun RenderText(
         node: FyreNode,
         modifier: Modifier,
@@ -201,18 +262,10 @@ object TextAndMediaViews {
         val engine = LocalFyreEngine.current
         val session = LocalFyreSession.current
         val lifecycle = LocalFyreLifecycleContext.current
+        val parser = engine?.modifierParser ?: LocalFyreModifierParser.current
 
         // Observe fontRevision so remote `@font-face` / `<FontFace>` fonts recompose immediately upon load.
         val fontRevision = engine?.fontRegistry?.fontRevision ?: 0L
-
-        val contextText = lifecycle.resolveTextContext(node.attributeValue("context"))
-        val displayText = contextText
-            ?: node.attributeValue("text")
-            ?: node.textContent
-
-        SideEffect {
-            session?.geometry?.updateRenderedText(node.id, displayText)
-        }
 
         val overrides = resolvedStyle.textStyle
         val baseTypography = resolveTypographyPreset(
@@ -220,6 +273,12 @@ object TextAndMediaViews {
                 ?: node.attributeValue("typography")
                 ?: node.attributeValue("variant"),
         )
+        val tabularFigures = node.boolAttribute("tabularFigures", default = false)
+        val effectiveStyle = if (tabularFigures) {
+            baseTypography.copy(fontFeatureSettings = "tnum")
+        } else {
+            baseTypography
+        }
 
         val fontSize = overrides.fontSize
             ?: parseSpString(node.attributeValue("fontSize"))
@@ -234,6 +293,8 @@ object TextAndMediaViews {
         val letterSpacing = overrides.letterSpacing
             ?: parseSpString(node.attributeValue("letterSpacing"))
             ?: TextUnit.Unspecified
+        val textDecoration = overrides.textDecoration
+            ?: parseTextDecorationName(node.attributeValue("textDecoration"))
         val textAlign = overrides.textAlign
             ?: parseTextAlignName(node.attributeValue("textAlign"))
         val textColor = overrides.color
@@ -258,6 +319,93 @@ object TextAndMediaViews {
             )
         }
 
+        val hasInlineRichChildren = node.children.any {
+            it.kind == FyreNodeKind.ELEMENT && (it.tagName == "Text" || it.tagName == "Icon")
+        }
+        val markdownAttr = node.attributeValue("markdown")
+        val codeBackground = MaterialTheme.colorScheme.surfaceVariant
+        val linkColor = MaterialTheme.colorScheme.primary
+
+        if (hasInlineRichChildren) {
+            val inlineContent = LinkedHashMap<String, InlineTextContent>()
+            val annotated = buildInlineRichAnnotatedString(
+                parentNode = node,
+                parentWeight = fontWeight,
+                parentStyle = fontStyle,
+                parentColor = textColor,
+                parentFontSize = fontSize,
+                engine = engine,
+                parser = parser,
+                codeBackground = codeBackground,
+                linkColor = linkColor,
+                inlineContent = inlineContent,
+            )
+            SideEffect {
+                session?.geometry?.updateRenderedText(node.id, annotated.text)
+            }
+            Text(
+                text = annotated,
+                modifier = modifier,
+                color = textColor,
+                fontSize = fontSize,
+                fontStyle = fontStyle,
+                fontWeight = fontWeight,
+                fontFamily = resolvedFontFamily,
+                letterSpacing = letterSpacing,
+                textDecoration = textDecoration,
+                textAlign = textAlign,
+                lineHeight = lineHeight,
+                overflow = overflow,
+                softWrap = softWrap,
+                maxLines = maxLines,
+                inlineContent = inlineContent,
+                style = effectiveStyle,
+            )
+            return
+        }
+
+        if (markdownAttr != null) {
+            val annotated = remember(markdownAttr, codeBackground, linkColor) {
+                parseInlineMarkdown(
+                    input = markdownAttr,
+                    codeBackground = codeBackground,
+                    linkColor = linkColor,
+                )
+            }
+            SideEffect {
+                session?.geometry?.updateRenderedText(node.id, annotated.text)
+            }
+            Text(
+                text = annotated,
+                modifier = modifier,
+                color = textColor,
+                fontSize = fontSize,
+                fontStyle = fontStyle,
+                fontWeight = fontWeight,
+                fontFamily = resolvedFontFamily,
+                letterSpacing = letterSpacing,
+                textDecoration = textDecoration,
+                textAlign = textAlign,
+                lineHeight = lineHeight,
+                overflow = overflow,
+                softWrap = softWrap,
+                maxLines = maxLines,
+                style = effectiveStyle,
+            )
+            return
+        }
+
+        val contextText = lifecycle.resolveTextContext(node.attributeValue("context"))
+        val formattedText = formatTextAttribute(node)
+        val displayText = contextText
+            ?: formattedText
+            ?: node.attributeValue("text")
+            ?: node.textContent
+
+        SideEffect {
+            session?.geometry?.updateRenderedText(node.id, displayText)
+        }
+
         Text(
             text = displayText,
             modifier = modifier,
@@ -267,15 +415,478 @@ object TextAndMediaViews {
             fontWeight = fontWeight,
             fontFamily = resolvedFontFamily,
             letterSpacing = letterSpacing,
-            textDecoration = overrides.textDecoration,
+            textDecoration = textDecoration,
             textAlign = textAlign,
             lineHeight = lineHeight,
             overflow = overflow,
             softWrap = softWrap,
             maxLines = maxLines,
-            style = baseTypography,
+            style = effectiveStyle,
         )
     }
+
+    private fun buildInlineRichAnnotatedString(
+        parentNode: FyreNode,
+        parentWeight: FontWeight?,
+        parentStyle: FontStyle?,
+        parentColor: Color,
+        parentFontSize: TextUnit,
+        engine: FyreEngine?,
+        parser: ModifierParser,
+        codeBackground: Color,
+        linkColor: Color,
+        inlineContent: MutableMap<String, InlineTextContent>,
+    ): AnnotatedString {
+        var inlineIndex = 0
+
+        fun AnnotatedString.Builder.appendNodeChildren(
+            container: FyreNode,
+            inheritedWeight: FontWeight?,
+            inheritedStyle: FontStyle?,
+            depth: Int,
+        ) {
+            if (depth > MAX_INLINE_TEXT_DEPTH) return
+            val kids = container.children
+            for (idx in kids.indices) {
+                val child = kids[idx]
+                when (child.kind) {
+                    FyreNodeKind.TEXT -> {
+                        val cleaned = normalizeInlineWhitespace(
+                            raw = child.textValue,
+                            isFirst = idx == 0 && depth == 0,
+                            isLast = idx == kids.lastIndex && depth == 0,
+                        )
+                        if (cleaned.isNotEmpty()) {
+                            append(cleaned)
+                        }
+                    }
+
+                    FyreNodeKind.ELEMENT -> {
+                        if (child.templateName != null) continue
+                        when (child.tagName) {
+                            "Text" -> {
+                                val childResolved = if (child.hasEffectiveStyle) {
+                                    runCatching { parser.parse(node = child) }.getOrDefault(FyreResolvedStyle.EMPTY)
+                                } else {
+                                    FyreResolvedStyle.EMPTY
+                                }
+                                val cOverrides = childResolved.textStyle
+                                val cWeight = cOverrides.fontWeight
+                                    ?: parseFontWeightName(child.attributeValue("fontWeight"))
+                                val cStyle = cOverrides.fontStyle
+                                    ?: parseFontStyleName(child.attributeValue("fontStyle"))
+                                val cColor = cOverrides.color
+                                    ?: parseColorString(child.attributeValue("color"))
+                                    ?: Color.Unspecified
+                                val cFontSize = cOverrides.fontSize
+                                    ?: parseSpString(child.attributeValue("fontSize"))
+                                    ?: TextUnit.Unspecified
+                                val cLetterSpacing = cOverrides.letterSpacing
+                                    ?: parseSpString(child.attributeValue("letterSpacing"))
+                                    ?: TextUnit.Unspecified
+                                val cDecoration = cOverrides.textDecoration
+                                    ?: parseTextDecorationName(child.attributeValue("textDecoration"))
+                                val cBackground = childResolved.containerColor
+                                    ?: parseColorString(child.attributeValue("backgroundColor"))
+                                    ?: Color.Unspecified
+                                val cFamilyName = cOverrides.fontFamilyName ?: child.attributeValue("fontFamily")
+                                val cFontFamily = resolveFontFamily(
+                                    name = cFamilyName,
+                                    weight = cWeight ?: inheritedWeight,
+                                    style = cStyle ?: inheritedStyle,
+                                    engine = engine,
+                                )
+                                val cFeatureSettings = if (child.boolAttribute("tabularFigures", default = false)) {
+                                    "tnum"
+                                } else {
+                                    null
+                                }
+                                val spanStyle = SpanStyle(
+                                    color = cColor,
+                                    fontSize = cFontSize,
+                                    fontWeight = cWeight,
+                                    fontStyle = cStyle,
+                                    fontFamily = cFontFamily,
+                                    fontFeatureSettings = cFeatureSettings,
+                                    letterSpacing = cLetterSpacing,
+                                    background = cBackground,
+                                    textDecoration = cDecoration,
+                                )
+                                withStyle(spanStyle) {
+                                    val cMarkdown = child.attributeValue("markdown")
+                                    val cFormatted = formatTextAttribute(child)
+                                    val cHasRichKids = child.children.any {
+                                        it.kind == FyreNodeKind.ELEMENT && (it.tagName == "Text" || it.tagName == "Icon")
+                                    }
+                                    when {
+                                        cHasRichKids -> appendNodeChildren(
+                                            container = child,
+                                            inheritedWeight = cWeight ?: inheritedWeight,
+                                            inheritedStyle = cStyle ?: inheritedStyle,
+                                            depth = depth + 1,
+                                        )
+
+                                        cMarkdown != null -> appendMarkdownSlice(
+                                            source = cMarkdown,
+                                            start = 0,
+                                            end = cMarkdown.length,
+                                            codeBackground = codeBackground,
+                                            linkColor = linkColor,
+                                            depth = 0,
+                                        )
+
+                                        cFormatted != null -> append(cFormatted)
+                                        else -> append(child.attributeValue("text") ?: child.textContent)
+                                    }
+                                }
+                            }
+
+                            "Icon" -> {
+                                val iconName = child.attributeValue("name")
+                                    ?: child.attributeValue("imageVector")
+                                    ?: child.attributeValue("systemName")
+                                    ?: "Info"
+                                val iconResolved = if (child.hasEffectiveStyle) {
+                                    runCatching { parser.parse(node = child) }.getOrDefault(FyreResolvedStyle.EMPTY)
+                                } else {
+                                    FyreResolvedStyle.EMPTY
+                                }
+                                val explicitTint = iconResolved.textStyle.color
+                                    ?: parseColorString(child.attributeValue("tint") ?: child.attributeValue("color"))
+                                val iconDesc = child.attributeValue("contentDescription")
+                                val iconSize = parseSpString(child.attributeValue("size"))
+                                    ?: parseDpString(child.attributeValue("size"))?.value?.sp
+                                    ?: if (parentFontSize != TextUnit.Unspecified) parentFontSize else 1.15.em
+
+                                val inlineId = "fyre-inline-icon-${child.id}-${inlineIndex++}"
+                                appendInlineContent(id = inlineId, alternateText = iconDesc ?: "[icon]")
+                                inlineContent[inlineId] = InlineTextContent(
+                                    placeholder = Placeholder(
+                                        width = iconSize,
+                                        height = iconSize,
+                                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                                    ),
+                                ) {
+                                    val effectiveTint = explicitTint
+                                        ?: if (parentColor != Color.Unspecified) parentColor else LocalContentColor.current
+                                    RenderMaterialIconByName(
+                                        name = iconName,
+                                        contentDescription = iconDesc,
+                                        tint = effectiveTint,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                val fallbackText = child.textContent
+                                if (fallbackText.isNotEmpty()) append(fallbackText)
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
+
+        return buildAnnotatedString {
+            appendNodeChildren(
+                container = parentNode,
+                inheritedWeight = parentWeight,
+                inheritedStyle = parentStyle,
+                depth = 0,
+            )
+        }
+    }
+
+    private fun normalizeInlineWhitespace(raw: String, isFirst: Boolean, isLast: Boolean): String {
+        if (!raw.contains('\n') && !raw.contains('\r')) return raw
+        if (raw.isBlank()) {
+            return if (isFirst || isLast) "" else " "
+        }
+        var result = INLINE_NEWLINE_WHITESPACE_REGEX.replace(raw, " ")
+        if (isFirst && raw.first().isWhitespace()) {
+            result = result.trimStart()
+        }
+        if (isLast && raw.last().isWhitespace()) {
+            result = result.trimEnd()
+        }
+        return result
+    }
+
+    internal fun formatTextAttribute(node: FyreNode, now: Instant = Instant.now()): String? {
+        val formatKind = node.attributeValue("format")?.trim()?.lowercase()
+        if (!formatKind.isNullOrEmpty()) {
+            val numeric = node.doubleAttribute("value")
+                ?: LocalVMLParser.parseFiniteDouble(node.textContent)
+            if (numeric != null) {
+                return formatNumericValue(
+                    format = formatKind,
+                    value = numeric,
+                    currencyCode = node.attributeValue("currencyCode"),
+                )
+            }
+        }
+        val dateRaw = node.attributeValue("date")?.trim()
+        if (!dateRaw.isNullOrEmpty()) {
+            return formatIsoDateValue(
+                isoDate = dateRaw,
+                dateStyle = node.attributeValue("dateStyle"),
+                now = now,
+            )
+        }
+        return null
+    }
+
+    internal fun formatNumericValue(
+        format: String,
+        value: Double,
+        currencyCode: String? = null,
+        locale: Locale = Locale.getDefault(),
+    ): String = when (format.trim().lowercase()) {
+        "currency" -> {
+            val nf = NumberFormat.getCurrencyInstance(locale)
+            val code = currencyCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: "USD"
+            try {
+                nf.currency = Currency.getInstance(code)
+            } catch (_: Throwable) {
+            }
+            nf.format(value)
+        }
+
+        "percent" -> {
+            val nf = NumberFormat.getPercentInstance(locale)
+            nf.maximumFractionDigits = 1
+            nf.format(value)
+        }
+
+        "number" -> NumberFormat.getNumberInstance(locale).format(value)
+        else -> value.toString()
+    }
+
+    internal fun formatIsoDateValue(
+        isoDate: String,
+        dateStyle: String?,
+        now: Instant = Instant.now(),
+        locale: Locale = Locale.getDefault(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val instant = parseIsoInstantSafely(isoDate, zoneId) ?: return isoDate
+        return when (dateStyle?.trim()?.lowercase()) {
+            "time" -> DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+                .withLocale(locale)
+                .withZone(zoneId)
+                .format(instant)
+
+            "relative" -> formatRelativeTime(target = instant, now = now)
+
+            "datetime", "date_time", "full" -> DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                .withLocale(locale)
+                .withZone(zoneId)
+                .format(instant)
+
+            else -> DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+                .withLocale(locale)
+                .withZone(zoneId)
+                .format(instant)
+        }
+    }
+
+    internal fun formatRelativeTime(target: Instant, now: Instant = Instant.now()): String {
+        val diffSeconds = target.epochSecond - now.epochSecond
+        val absSeconds = abs(diffSeconds)
+        if (absSeconds < 45L) return "just now"
+        val isFuture = diffSeconds > 0L
+        val (amount, unit) = when {
+            absSeconds < 3_600L -> ((absSeconds + 30L) / 60L).coerceAtLeast(1L) to "min"
+            absSeconds < 86_400L -> ((absSeconds + 1_800L) / 3_600L).coerceAtLeast(1L) to "hr"
+            absSeconds < 86_400L * 30L -> {
+                val days = ((absSeconds + 43_200L) / 86_400L).coerceAtLeast(1L)
+                days to if (days == 1L) "day" else "days"
+            }
+
+            absSeconds < 86_400L * 365L -> (absSeconds / (86_400L * 30L)).coerceAtLeast(1L) to "mo"
+            else -> (absSeconds / (86_400L * 365L)).coerceAtLeast(1L) to "yr"
+        }
+        return if (isFuture) "in $amount $unit" else "$amount $unit ago"
+    }
+
+    private fun parseIsoInstantSafely(raw: String, zoneId: ZoneId): Instant? {
+        try {
+            return Instant.parse(raw)
+        } catch (_: Throwable) {
+        }
+        try {
+            return OffsetDateTime.parse(raw).toInstant()
+        } catch (_: Throwable) {
+        }
+        try {
+            return LocalDate.parse(raw).atStartOfDay(zoneId).toInstant()
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    internal fun parseInlineMarkdown(
+        input: String,
+        codeBackground: Color,
+        linkColor: Color,
+    ): AnnotatedString = buildAnnotatedString {
+        appendMarkdownSlice(
+            source = input,
+            start = 0,
+            end = input.length,
+            codeBackground = codeBackground,
+            linkColor = linkColor,
+            depth = 0,
+        )
+    }
+
+    private fun AnnotatedString.Builder.appendMarkdownSlice(
+        source: String,
+        start: Int,
+        end: Int,
+        codeBackground: Color,
+        linkColor: Color,
+        depth: Int,
+    ) {
+        var i = start
+        while (i < end) {
+            val ch = source[i]
+
+            // Backslash escape for inline syntax characters.
+            if (ch == '\\' && i + 1 < end && source[i + 1] in MARKDOWN_ESCAPABLE_CHARS) {
+                append(source[i + 1])
+                i += 2
+                continue
+            }
+
+            // Inline `code`
+            if (ch == '`') {
+                val close = source.indexOf('`', startIndex = i + 1)
+                if (close in (i + 2) until end) {
+                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground)) {
+                        append(source.substring(i + 1, close))
+                    }
+                    i = close + 1
+                    continue
+                }
+            }
+
+            // **bold**
+            if (depth < MAX_MARKDOWN_DEPTH && ch == '*' && i + 1 < end && source[i + 1] == '*') {
+                val close = findClosingDoubleMarker(source, '*', i + 2, end)
+                if (close > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                        appendMarkdownSlice(source, i + 2, close, codeBackground, linkColor, depth + 1)
+                    }
+                    i = close + 2
+                    continue
+                }
+            }
+
+            // ~~strikethrough~~
+            if (depth < MAX_MARKDOWN_DEPTH && ch == '~' && i + 1 < end && source[i + 1] == '~') {
+                val close = findClosingDoubleMarker(source, '~', i + 2, end)
+                if (close > i + 2) {
+                    withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                        appendMarkdownSlice(source, i + 2, close, codeBackground, linkColor, depth + 1)
+                    }
+                    i = close + 2
+                    continue
+                }
+            }
+
+            // *italic*
+            if (depth < MAX_MARKDOWN_DEPTH && ch == '*' && (i + 1 >= end || source[i + 1] != '*')) {
+                val close = findClosingSingleAsterisk(source, i + 1, end)
+                if (close > i + 1) {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        appendMarkdownSlice(source, i + 1, close, codeBackground, linkColor, depth + 1)
+                    }
+                    i = close + 1
+                    continue
+                }
+            }
+
+            // [label](https://...)
+            if (depth < MAX_MARKDOWN_DEPTH && ch == '[') {
+                val closeBracket = source.indexOf(']', startIndex = i + 1)
+                if (closeBracket in (i + 2) until (end - 2) && source[closeBracket + 1] == '(') {
+                    val closeParen = source.indexOf(')', startIndex = closeBracket + 2)
+                    if (closeParen in (closeBracket + 3) until end) {
+                        val url = source.substring(closeBracket + 2, closeParen).trim()
+                        if (url.isNotEmpty()) {
+                            withLink(
+                                LinkAnnotation.Url(
+                                    url = url,
+                                    styles = TextLinkStyles(
+                                        style = SpanStyle(
+                                            color = linkColor,
+                                            textDecoration = TextDecoration.Underline,
+                                        ),
+                                    ),
+                                ),
+                            ) {
+                                appendMarkdownSlice(source, i + 1, closeBracket, codeBackground, linkColor, depth + 1)
+                            }
+                            i = closeParen + 1
+                            continue
+                        }
+                    }
+                }
+            }
+
+            append(ch)
+            i += 1
+        }
+    }
+
+    private fun findClosingDoubleMarker(source: String, marker: Char, from: Int, end: Int): Int {
+        var idx = from
+        while (idx + 1 < end) {
+            if (source[idx] == '\\') {
+                idx += 2
+                continue
+            }
+            if (source[idx] == marker && source[idx + 1] == marker) {
+                // For ***bold italic***, prefer the final two asterisks so inner *...* closes cleanly.
+                if (marker == '*' && idx + 2 < end && source[idx + 2] == '*') {
+                    return idx + 1
+                }
+                return idx
+            }
+            idx += 1
+        }
+        return -1
+    }
+
+    private fun findClosingSingleAsterisk(source: String, from: Int, end: Int): Int {
+        var idx = from
+        while (idx < end) {
+            if (source[idx] == '\\') {
+                idx += 2
+                continue
+            }
+            if (source[idx] == '*') {
+                val isDouble = (idx + 1 < end && source[idx + 1] == '*')
+                if (!isDouble) return idx
+                idx += 2
+                continue
+            }
+            idx += 1
+        }
+        return -1
+    }
+
+    private fun parseTextDecorationName(raw: String?): TextDecoration? =
+        when (raw?.trim()?.removePrefix("TextDecoration.")?.lowercase()) {
+            "none" -> TextDecoration.None
+            "underline" -> TextDecoration.Underline
+            "linethrough", "line-through", "strikethrough" -> TextDecoration.LineThrough
+            else -> null
+        }
 
     @Composable
     private fun resolveTypographyPreset(raw: String?): TextStyle {
@@ -300,11 +911,11 @@ object TextAndMediaViews {
         }
     }
 
-    private fun resolveFontFamily(
+    internal fun resolveFontFamily(
         name: String?,
         weight: FontWeight?,
         style: FontStyle?,
-        engine: dev.fyre.jetpack.core.FyreEngine?,
+        engine: FyreEngine?,
     ): FontFamily? {
         val trimmed = name?.trim()?.removePrefix("FontFamily.")?.trim('"', '\'') ?: return null
         if (trimmed.isEmpty()) return null
@@ -316,11 +927,16 @@ object TextAndMediaViews {
             "cursive" -> return FontFamily.Cursive
         }
         val fyreWeight = weight?.let { w ->
-            FyreFontWeight.entries.minByOrNull { kotlin.math.abs(it.numericValue - w.weight) }
+            FyreFontWeight.entries.minByOrNull { abs(it.numericValue - w.weight) }
         } ?: FyreFontWeight.REGULAR
         val fyreStyle = if (style == FontStyle.Italic) FyreFontStyle.ITALIC else FyreFontStyle.NORMAL
         return engine?.fontRegistry?.resolve(trimmed, fyreWeight, fyreStyle)
     }
+
+    private const val MAX_MARKDOWN_DEPTH = 6
+    private const val MAX_INLINE_TEXT_DEPTH = 16
+    private const val MARKDOWN_ESCAPABLE_CHARS = "*~`[]()\\"
+    private val INLINE_NEWLINE_WHITESPACE_REGEX = Regex("[ \\t]*\\r?\\n[ \\t]*")
 
     @Composable
     private fun RenderRemoteImage(node: FyreNode, modifier: Modifier) {

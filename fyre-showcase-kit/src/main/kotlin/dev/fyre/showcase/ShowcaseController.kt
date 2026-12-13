@@ -11,6 +11,10 @@ import dev.fyre.bridge.FyreControlState
 import dev.fyre.bridge.FyreDialogKind
 import dev.fyre.bridge.FyreDialogRequest
 import dev.fyre.bridge.FyreDialogResponse
+import dev.fyre.bridge.FyreFontDisplay
+import dev.fyre.bridge.FyreFontFaceDescriptor
+import dev.fyre.bridge.FyreFontStyle
+import dev.fyre.bridge.FyreFontWeight
 import dev.fyre.bridge.FyreInputEvent
 import dev.fyre.bridge.FyreInterfaceOrientation
 import dev.fyre.bridge.FyreNodeID
@@ -25,11 +29,20 @@ import dev.fyre.bridge.LocalVMLMockHost
 import dev.fyre.bridge.RenderOp
 import dev.fyre.jetpack.core.FyreEngine
 import dev.fyre.jetpack.core.FyreTabSession
+import dev.fyre.showcase.fixtures.AnimationsFixtures
+import dev.fyre.showcase.fixtures.NavigationFixtures
 import dev.fyre.showcase.fixtures.RuntimeFixtures
 import dev.fyre.showcase.fixtures.ShowcaseFixtures
 import dev.fyre.showcase.fixtures.ShowcaseFontResourceFetcher
+import dev.fyre.showcase.fixtures.ShowcaseImageResourceFetcher
 import dev.fyre.showcase.fixtures.VSSFixtures
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.net.URI
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
@@ -42,7 +55,7 @@ enum class InspectorTab(val label: String) {
 }
 
 /**
- * Interactive state coordinator driving all 12 screens of the Fyre Jetpack Showcase over
+ * Interactive state coordinator driving all 16 screens of the Fyre Jetpack Showcase over
  * [LocalVMLMockHost] and [FyreEngine], using atomic `host.emitOps(...)` mutations so interactive
  * updates never trigger full-document reloads.
  */
@@ -52,12 +65,15 @@ class ShowcaseController(
 ) {
     val host: LocalVMLMockHost = LocalVMLMockHost().apply {
         fontResourceFetcher = ShowcaseFontResourceFetcher()
+        imageResourceFetcher = ShowcaseImageResourceFetcher()
     }
     val engine: FyreEngine = if (mainDispatcher != null) {
         FyreEngine(host = host, mainDispatcher = mainDispatcher)
     } else {
         FyreEngine(host = host)
     }
+
+    private val controllerScope = CoroutineScope(SupervisorJob() + engine.mainDispatcher)
 
     val sessionsByRoute: SnapshotStateMap<ShowcaseRoute, FyreTabSession> = mutableStateMapOf()
 
@@ -90,6 +106,9 @@ class ShowcaseController(
     var benchmarkBurstCount: Int by mutableIntStateOf(0)
         private set
 
+    var benchmarkTotalOps: Int by mutableIntStateOf(0)
+        private set
+
     var isRunningBenchmark: Boolean by mutableStateOf(false)
         private set
 
@@ -103,6 +122,10 @@ class ShowcaseController(
 
     private var deviceNativeActionCount: Int = 0
     private var liveDeviceProfileBackup: FyreClientProfile? = null
+
+    private var customFontURLText: String = ""
+    private var activeFontLoadJob: Job? = null
+    private var fontLoadGeneration: Long = 0L
 
     private var vssCompact: Boolean = false
     private var vssHighlighted: Boolean = false
@@ -123,10 +146,29 @@ class ShowcaseController(
     private var collectionsTabIndex: Int = 0
     private var collectionsFilterCoreOnly: Boolean = false
 
-    private var gfxBannerVisible: Boolean = true
+    // Shapes, Colors & Effects (/graphics)
+    private var gfxRotationDegrees: Int = 0
+    private var gfxScalePercent: Int = 100
+    private var gfxAlphaPercent: Int = 100
 
+    // Animations & Motion (/animations)
+    private var animRaceFinished: Boolean = false
+    private var animWaveLifted: Boolean = false
+    private var animCardFlipped: Boolean = false
+    private var animHeroExpanded: Boolean = false
+    private var animKeyframeTrigger: Int = 0
+    private var animPhasePlaying: Boolean = true
+    private var animCounterValue: Int = 128
+    private var animBannerVisible: Boolean = true
+
+    // Navigation, Sheets & Dialogs (/navigation)
+    private var navSheetPings: Int = 0
+    private var navCoverPings: Int = 0
+
+    // Lifecycle & PWA (/lifecycle)
     private var lifecycleCounterValue: Int = 0
 
+    // Resiliency & Benchmark (/resiliency, /benchmark)
     private val injectedFaultNodeIDs = mutableListOf<FyreNodeID>()
     private val benchmarkSamplesMs = mutableListOf<Double>()
     private val dialogIDCounter = AtomicLong(1L)
@@ -139,6 +181,7 @@ class ShowcaseController(
             host = host,
             deviceNativeActionCountProvider = { deviceNativeActionCount },
             collectionsStateProvider = { collectionsTabIndex to collectionsFilterCoreOnly },
+            navigationDepthProvider = { sessionsByRoute[ShowcaseRoute.NAVIGATION]?.historyDepth ?: 0 },
         )
 
         host.onInput { _, tabID, event ->
@@ -207,20 +250,29 @@ class ShowcaseController(
         session.reload()
     }
 
+    /** Joins any in-flight font download coroutine launched by `/typography` buttons (useful in tests). */
+    suspend fun awaitPendingFontLoad() {
+        activeFontLoadJob?.join()
+    }
+
     /** Returns the source text currently shown in the Source Inspector for [tab]. */
-    fun inspectorSource(tab: InspectorTab = inspectorTab, route: ShowcaseRoute = selectedRoute): String =
-        when (tab) {
+    fun inspectorSource(tab: InspectorTab = inspectorTab, route: ShowcaseRoute = selectedRoute): String {
+        val session = sessionsByRoute[route]
+        return when (tab) {
             InspectorTab.VML -> ShowcaseFixtures.sourceVML(
                 route = route,
                 profile = host.currentClientProfile,
                 deviceNativeActionCount = deviceNativeActionCount,
                 collectionsTabIndex = collectionsTabIndex,
                 collectionsFilterCoreOnly = collectionsFilterCoreOnly,
+                currentURL = session?.currentURL,
+                navigationDepth = session?.historyDepth ?: 0,
             )
 
             InspectorTab.JETPACK_VSS -> VSSFixtures.jetpackStylesheet
             InspectorTab.TOKENS_VSS -> VSSFixtures.tokensStylesheet
         }
+    }
 
     // ============================================================
     // Device Native Simulator Controls (/device-native)
@@ -314,51 +366,59 @@ class ShowcaseController(
     }
 
     // ============================================================
-    // Resiliency & 200-Op Benchmark Actions (/resiliency)
+    // 200-Op Live Burst Benchmark (/benchmark)
     // ============================================================
 
-    fun runBenchmarkBurst(tabIDOverride: FyreTabID? = null) {
-        val tabID = tabIDOverride ?: sessionsByRoute[ShowcaseRoute.RESILIENCY_AND_BENCHMARK]?.tabID ?: return
+    fun runBenchmarkBurst(tabIDOverride: FyreTabID? = null, burstRepeats: Int = 1) {
+        val tabID = tabIDOverride ?: sessionsByRoute[ShowcaseRoute.BENCHMARK]?.tabID ?: return
         val root = host.nodeSnapshot(tabID) ?: return
 
         isRunningBenchmark = true
         try {
-            val rowTextNodeIDs = ArrayList<FyreNodeID>(RuntimeFixtures.BENCHMARK_ROW_COUNT)
+            val rowTargets = ArrayList<Pair<FyreNodeID, Boolean>>(RuntimeFixtures.BENCHMARK_ROW_COUNT)
             for (i in 0 until RuntimeFixtures.BENCHMARK_ROW_COUNT) {
                 val el = findByExplicitID(root, "bench-row-$i") ?: continue
                 val textNode = el.children.firstOrNull { it.kind == FyreNodeKind.TEXT }
-                rowTextNodeIDs.add(textNode?.id ?: el.id)
-            }
-
-            val nextBurst = benchmarkBurstCount + 1
-            for (round in 1..RuntimeFixtures.BENCHMARK_ROUNDS_PER_BURST) {
-                val ops = ArrayList<RenderOp>(rowTextNodeIDs.size)
-                for ((idx, nodeID) in rowTextNodeIDs.withIndex()) {
-                    val value = "b$nextBurst · r$round · #${idx + 1}"
-                    val el = findByExplicitID(root, "bench-row-$idx")
-                    if (el != null && el.children.any { it.id == nodeID && it.kind == FyreNodeKind.TEXT }) {
-                        ops.add(RenderOp.SetText(nodeID, value))
-                    } else {
-                        ops.add(RenderOp.SetAttribute(nodeID, "text", value))
-                    }
+                if (textNode != null) {
+                    rowTargets.add(textNode.id to true)
+                } else {
+                    rowTargets.add(el.id to false)
                 }
-                val elapsedMs = emitTimedOps(tabID, ops)
-                recordBenchmarkSample(elapsedMs)
             }
 
-            benchmarkBurstCount = nextBurst
+            repeat(burstRepeats.coerceAtLeast(1)) {
+                val nextBurst = benchmarkBurstCount + 1
+                for (round in 1..RuntimeFixtures.BENCHMARK_ROUNDS_PER_BURST) {
+                    val ops = ArrayList<RenderOp>(rowTargets.size)
+                    for ((idx, target) in rowTargets.withIndex()) {
+                        val value = "b$nextBurst · r$round · #${idx + 1}"
+                        if (target.second) {
+                            ops.add(RenderOp.SetText(target.first, value))
+                        } else {
+                            ops.add(RenderOp.SetAttribute(target.first, "text", value))
+                        }
+                    }
+                    val elapsedMs = emitTimedOps(tabID, ops)
+                    recordBenchmarkSample(elapsedMs)
+                }
+                benchmarkBurstCount = nextBurst
+                benchmarkTotalOps += RuntimeFixtures.BENCHMARK_OPS_PER_BURST
+            }
+
             val p50Text = benchmarkP50Ms?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
             val p95Text = benchmarkP95Ms?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
             val latestText = latestCommitLatencyMs?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
 
             val summaryOps = mutableListOf<RenderOp>()
+            setTextOp(root, "bench-latest", latestText)?.let(summaryOps::add)
             setTextOp(root, "bench-p50", p50Text)?.let(summaryOps::add)
             setTextOp(root, "bench-p95", p95Text)?.let(summaryOps::add)
-            setTextOp(root, "bench-bursts", nextBurst.toString())?.let(summaryOps::add)
+            setTextOp(root, "bench-bursts", benchmarkBurstCount.toString())?.let(summaryOps::add)
+            setTextOp(root, "bench-total-ops", "$benchmarkTotalOps ops")?.let(summaryOps::add)
             setTextOp(
                 root,
                 "bench-summary",
-                "Burst #$nextBurst complete (${RuntimeFixtures.BENCHMARK_OPS_PER_BURST} ops) · latest=$latestText · p50=$p50Text · p95=$p95Text",
+                "Burst #$benchmarkBurstCount complete ($benchmarkTotalOps total ops) · latest=$latestText · p50=$p50Text · p95=$p95Text",
             )?.let(summaryOps::add)
             if (summaryOps.isNotEmpty()) {
                 host.emitOps(tabID, summaryOps)
@@ -368,7 +428,40 @@ class ShowcaseController(
         }
     }
 
+    fun resetBenchmarkStats(tabIDOverride: FyreTabID? = null) {
+        val tabID = tabIDOverride ?: sessionsByRoute[ShowcaseRoute.BENCHMARK]?.tabID ?: return
+        val root = host.nodeSnapshot(tabID) ?: return
+
+        benchmarkSamplesMs.clear()
+        benchmarkP50Ms = null
+        benchmarkP95Ms = null
+        benchmarkBurstCount = 0
+        benchmarkTotalOps = 0
+        latestCommitLatencyMs = null
+
+        val ops = mutableListOf<RenderOp>()
+        setTextOp(root, "bench-latest", "-- ms")?.let(ops::add)
+        setTextOp(root, "bench-p50", "-- ms")?.let(ops::add)
+        setTextOp(root, "bench-p95", "-- ms")?.let(ops::add)
+        setTextOp(root, "bench-bursts", "0")?.let(ops::add)
+        setTextOp(root, "bench-total-ops", "0 ops")?.let(ops::add)
+        setTextOp(
+            root,
+            "bench-summary",
+            "Idle — tap Run 200-Op Burst to benchmark ${RuntimeFixtures.BENCHMARK_OPS_PER_BURST} atomic RenderOp mutations.",
+        )?.let(ops::add)
+        for (i in 0 until RuntimeFixtures.BENCHMARK_ROW_COUNT) {
+            setTextOp(root, "bench-row-$i", "idle")?.let(ops::add)
+        }
+        if (ops.isNotEmpty()) {
+            host.emitOps(tabID, ops)
+        }
+    }
+
     suspend fun shutdown() {
+        activeFontLoadJob?.cancel()
+        activeFontLoadJob = null
+        controllerScope.cancel()
         sessionsByRoute.clear()
         engine.shutdown()
     }
@@ -382,6 +475,8 @@ class ShowcaseController(
         val targetNode = when (event) {
             is FyreInputEvent.Activate -> findByNodeID(root, event.nodeID)
             is FyreInputEvent.EditControl -> findByNodeID(root, event.nodeID)
+            is FyreInputEvent.CustomEvent -> findByNodeID(root, event.nodeID)
+            is FyreInputEvent.AttributeMutation -> findByNodeID(root, event.nodeID)
             else -> null
         } ?: return
         val explicitID = targetNode.attributes["id"] ?: return
@@ -389,7 +484,36 @@ class ShowcaseController(
         when (event) {
             is FyreInputEvent.Activate -> handleActivate(tabID, root, explicitID)
             is FyreInputEvent.EditControl -> handleEditControl(tabID, root, explicitID, event.state)
+            is FyreInputEvent.CustomEvent -> handleCustomEvent(tabID, root, targetNode, explicitID, event.name)
+            is FyreInputEvent.AttributeMutation -> handleCustomEvent(tabID, root, targetNode, explicitID, event.eventName)
             else -> Unit
+        }
+    }
+
+    private fun handleCustomEvent(
+        tabID: FyreTabID,
+        root: FyreSubtreeNode,
+        targetNode: FyreSubtreeNode,
+        id: String,
+        eventName: String,
+    ) {
+        if (eventName != "dismiss") return
+        when (id) {
+            "nav-sheet" -> {
+                val ops = mutableListOf<RenderOp>(RenderOp.SetAttribute(targetNode.id, "open", "false"))
+                setTextOp(root, "nav-modal-status", "ModalBottomSheet dismissed")?.let(ops::add)
+                emitTimedOps(tabID, ops)
+            }
+
+            "nav-cover" -> {
+                val ops = mutableListOf<RenderOp>(RenderOp.SetAttribute(targetNode.id, "open", "false"))
+                setTextOp(root, "nav-modal-status", "FullScreenDialog dismissed")?.let(ops::add)
+                emitTimedOps(tabID, ops)
+            }
+
+            "demo-dropdown-menu" -> {
+                emitTimedOps(tabID, listOf(RenderOp.SetAttribute(targetNode.id, "expanded", "false")))
+            }
         }
     }
 
@@ -412,11 +536,118 @@ class ShowcaseController(
                 }
             }
 
-            // 3. Typography
-            "btn-typo-editorial" -> applyTypographyFont(tabID, root, "FyreEditorial")
-            "btn-typo-typewriter" -> applyTypographyFont(tabID, root, "FyreTypewriter")
-            "btn-typo-serif" -> applyTypographyFont(tabID, root, "Serif")
-            "btn-typo-mono" -> applyTypographyFont(tabID, root, "Monospace")
+            // 3. Typography, Web Fonts & Formatters
+            "btn-font-load-editorial" -> launchRemoteFontLoad(
+                tabID = tabID,
+                descriptors = listOf(
+                    FyreFontFaceDescriptor(
+                        family = "FyreEditorial",
+                        sourceURL = "https://fonts.fyre.local/editorial.ttf",
+                        weight = FyreFontWeight.REGULAR,
+                        style = FyreFontStyle.NORMAL,
+                        display = FyreFontDisplay.SWAP,
+                    ),
+                    FyreFontFaceDescriptor(
+                        family = "FyreEditorial",
+                        sourceURL = "https://fonts.fyre.local/editorial-italic.ttf",
+                        weight = FyreFontWeight.REGULAR,
+                        style = FyreFontStyle.ITALIC,
+                        display = FyreFontDisplay.SWAP,
+                    ),
+                ),
+                label = "FyreEditorial",
+            )
+            "btn-font-load-typewriter" -> launchRemoteFontLoad(
+                tabID = tabID,
+                descriptors = listOf(
+                    FyreFontFaceDescriptor(
+                        family = "FyreTypewriter",
+                        sourceURL = "https://fonts.fyre.local/typewriter.ttf",
+                        weight = FyreFontWeight.REGULAR,
+                        style = FyreFontStyle.NORMAL,
+                        display = FyreFontDisplay.SWAP,
+                    ),
+                ),
+                label = "FyreTypewriter",
+            )
+            "btn-font-load-playfair" -> launchRemoteFontLoad(
+                tabID = tabID,
+                descriptors = listOf(
+                    FyreFontFaceDescriptor(
+                        family = "FyreRemoteCustom",
+                        sourceURL = GOOGLE_FONT_PLAYFAIR_URL,
+                        weight = FyreFontWeight.REGULAR,
+                        style = FyreFontStyle.NORMAL,
+                        display = FyreFontDisplay.SWAP,
+                    ),
+                ),
+                label = "Playfair Display (HTTPS)",
+            )
+            "btn-font-load-jetbrains" -> launchRemoteFontLoad(
+                tabID = tabID,
+                descriptors = listOf(
+                    FyreFontFaceDescriptor(
+                        family = "FyreRemoteCustom",
+                        sourceURL = GOOGLE_FONT_JETBRAINS_URL,
+                        weight = FyreFontWeight.REGULAR,
+                        style = FyreFontStyle.NORMAL,
+                        display = FyreFontDisplay.SWAP,
+                    ),
+                ),
+                label = "JetBrains Mono (HTTPS)",
+            )
+            "btn-font-load-pacifico" -> launchRemoteFontLoad(
+                tabID = tabID,
+                descriptors = listOf(
+                    FyreFontFaceDescriptor(
+                        family = "FyreRemoteCustom",
+                        sourceURL = GOOGLE_FONT_PACIFICO_URL,
+                        weight = FyreFontWeight.REGULAR,
+                        style = FyreFontStyle.NORMAL,
+                        display = FyreFontDisplay.SWAP,
+                    ),
+                ),
+                label = "Pacifico (HTTPS)",
+            )
+            "btn-font-load-url" -> {
+                val raw = customFontURLText.trim()
+                val parsed = runCatching { URI(raw) }.getOrNull()
+                val scheme = parsed?.scheme?.lowercase()
+                if (raw.isEmpty() || (scheme != "http" && scheme != "https")) {
+                    emitRemoteFontStatus(
+                        tabID = tabID,
+                        root = root,
+                        badge = "invalid url",
+                        status = "Enter a valid http:// or https:// URL pointing to a raw .ttf or .otf file.",
+                    )
+                } else {
+                    launchRemoteFontLoad(
+                        tabID = tabID,
+                        descriptors = listOf(
+                            FyreFontFaceDescriptor(
+                                family = "FyreRemoteCustom",
+                                sourceURL = raw,
+                                weight = FyreFontWeight.REGULAR,
+                                style = FyreFontStyle.NORMAL,
+                                display = FyreFontDisplay.SWAP,
+                            ),
+                        ),
+                        label = "Custom URL (FyreRemoteCustom)",
+                    )
+                }
+            }
+            "btn-font-reset" -> {
+                activeFontLoadJob?.cancel()
+                activeFontLoadJob = null
+                fontLoadGeneration += 1L
+                engine.fontRegistry.clearRemoteFonts()
+                emitRemoteFontStatus(
+                    tabID = tabID,
+                    root = root,
+                    badge = "fallback",
+                    status = "Cleared remote fonts — Text views swapped back to system fallback.",
+                )
+            }
 
             // 4. VSS
             "vss-toggle-compact" -> {
@@ -440,7 +671,7 @@ class ShowcaseController(
                 applyVSSState(tabID, root)
             }
 
-            // 5. Buttons, Chips & Dialogs
+            // 5. Buttons, Chips & Menus
             "btn-demo-filled" -> updateButtonsEcho(tabID, root, "Activated Filled Button")
             "btn-demo-tonal" -> updateButtonsEcho(tabID, root, "Activated FilledTonalButton")
             "btn-demo-outlined" -> updateButtonsEcho(tabID, root, "Activated OutlinedButton")
@@ -450,17 +681,25 @@ class ShowcaseController(
             "chip-assist-share" -> updateButtonsEcho(tabID, root, "Activated AssistChip (Share)")
             "fab-demo-add" -> updateButtonsEcho(tabID, root, "Activated FloatingActionButton (+)")
             "fab-demo-extended" -> updateButtonsEcho(tabID, root, "Activated ExtendedFloatingActionButton")
-            "btn-dialog-alert" -> emitShowcaseDialog(
+            "btn-demo-menu-open" -> {
+                findByExplicitID(root, "demo-dropdown-menu")?.let { menu ->
+                    emitTimedOps(tabID, listOf(RenderOp.SetAttribute(menu.id, "expanded", "true")))
+                }
+            }
+            "menu-item-share" -> selectButtonsMenuItem(tabID, root, "Selected DropdownMenuItem: Share Snapshot")
+            "menu-item-duplicate" -> selectButtonsMenuItem(tabID, root, "Selected DropdownMenuItem: Duplicate Card")
+            "menu-item-archive" -> selectButtonsMenuItem(tabID, root, "Selected DropdownMenuItem: Archive Item")
+            "btn-dialog-alert", "btn-nav-dialog-alert" -> emitShowcaseDialog(
                 tabID = tabID,
                 label = "Alert",
                 kind = FyreDialogKind.Alert("Hello from Fyre Jetpack Material 3 AlertDialog!"),
             )
-            "btn-dialog-confirm" -> emitShowcaseDialog(
+            "btn-dialog-confirm", "btn-nav-dialog-confirm" -> emitShowcaseDialog(
                 tabID = tabID,
                 label = "Confirm",
                 kind = FyreDialogKind.Confirm("Apply atomic RenderCommit diff to this screen?"),
             )
-            "btn-dialog-prompt" -> emitShowcaseDialog(
+            "btn-dialog-prompt", "btn-nav-dialog-prompt" -> emitShowcaseDialog(
                 tabID = tabID,
                 label = "Prompt",
                 kind = FyreDialogKind.Prompt(
@@ -488,22 +727,99 @@ class ShowcaseController(
             "tab-collections-core" -> switchCollectionsTab(tabID, 1)
             "tab-collections-grid" -> switchCollectionsTab(tabID, 2)
 
-            // 10. Graphics & Animations
-            "btn-gfx-toggle-visibility" -> {
-                gfxBannerVisible = !gfxBannerVisible
+            // 10. Shapes, Colors & Effects (/graphics)
+            "btn-gfx-reset" -> resetGraphicsEffects(tabID, root)
+
+            // 11. Animations & Motion (/animations)
+            "btn-anim-race" -> toggleAnimationRace(tabID, root)
+            "btn-anim-wave" -> toggleAnimationWave(tabID, root)
+            "btn-anim-flip" -> toggleAnimationFlip(tabID, root)
+            "btn-anim-hero" -> toggleAnimationHero(tabID, root)
+            "btn-anim-kf-bounce" -> triggerKeyframe(tabID, root, "bounce")
+            "btn-anim-kf-spin" -> triggerKeyframe(tabID, root, "spin")
+            "btn-anim-kf-shake" -> triggerKeyframe(tabID, root, "shake")
+            "btn-anim-phase-toggle" -> togglePhaseAnimators(tabID, root)
+            "btn-anim-counter-sub10" -> applyAnimatedCounterDelta(tabID, root, -10)
+            "btn-anim-counter-sub1" -> applyAnimatedCounterDelta(tabID, root, -1)
+            "btn-anim-counter-add1" -> applyAnimatedCounterDelta(tabID, root, +1)
+            "btn-anim-counter-add10" -> applyAnimatedCounterDelta(tabID, root, +10)
+            "btn-anim-toggle-visibility" -> {
+                animBannerVisible = !animBannerVisible
                 val ops = mutableListOf<RenderOp>()
-                findByExplicitID(root, "gfx-animated-visibility")?.let {
-                    ops.add(RenderOp.SetAttribute(it.id, "visible", gfxBannerVisible.toString()))
+                findByExplicitID(root, "anim-visibility")?.let {
+                    ops.add(RenderOp.SetAttribute(it.id, "visible", animBannerVisible.toString()))
                 }
-                setTextOp(root, "btn-gfx-visibility-label", if (gfxBannerVisible) "Hide Banner" else "Show Banner")
+                setTextOp(root, "btn-anim-visibility-label", if (animBannerVisible) "Hide Banner" else "Show Banner")
                     ?.let(ops::add)
                 if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
             }
-            "btn-gfx-scene-aurora" -> switchCrossfadeScene(tabID, root, "aurora")
-            "btn-gfx-scene-sunset" -> switchCrossfadeScene(tabID, root, "sunset")
-            "btn-gfx-scene-emerald" -> switchCrossfadeScene(tabID, root, "emerald")
+            "btn-anim-scene-aurora" -> switchCrossfadeScene(tabID, root, "aurora")
+            "btn-anim-scene-sunset" -> switchCrossfadeScene(tabID, root, "sunset")
+            "btn-anim-scene-emerald" -> switchCrossfadeScene(tabID, root, "emerald")
 
-            // 11. Lifecycle & PWA
+            // 12. Images, Icons & AsyncImage (/media)
+            "btn-media-aurora" -> switchAsyncMediaImage(
+                tabID = tabID,
+                root = root,
+                url = ShowcaseImageResourceFetcher.AURORA_URL,
+                badge = "aurora.png",
+                status = "src: ${ShowcaseImageResourceFetcher.AURORA_URL}",
+            )
+            "btn-media-sunset" -> switchAsyncMediaImage(
+                tabID = tabID,
+                root = root,
+                url = ShowcaseImageResourceFetcher.SUNSET_URL,
+                badge = "sunset.png",
+                status = "src: ${ShowcaseImageResourceFetcher.SUNSET_URL}",
+            )
+            "btn-media-emerald" -> switchAsyncMediaImage(
+                tabID = tabID,
+                root = root,
+                url = ShowcaseImageResourceFetcher.EMERALD_URL,
+                badge = "emerald.png",
+                status = "src: ${ShowcaseImageResourceFetcher.EMERALD_URL}",
+            )
+            "btn-media-broken" -> switchAsyncMediaImage(
+                tabID = tabID,
+                root = root,
+                url = ShowcaseImageResourceFetcher.BROKEN_URL,
+                badge = "broken.png (404)",
+                status = "src: ${ShowcaseImageResourceFetcher.BROKEN_URL} (expected 404 error slot)",
+            )
+
+            // 13. Navigation, Sheets & Dialogs (/navigation)
+            "btn-nav-detail-1" -> {
+                engine.session(tabID)?.navigate(ShowcaseFixtures.previewURL(NavigationFixtures.DETAIL_1_PATH))
+            }
+            "btn-nav-detail-2" -> {
+                engine.session(tabID)?.navigate(ShowcaseFixtures.previewURL(NavigationFixtures.DETAIL_2_PATH))
+            }
+            "btn-nav-back" -> {
+                engine.session(tabID)?.goBack()
+            }
+            "btn-nav-pop-root" -> {
+                engine.session(tabID)?.popToRoot()
+            }
+            "btn-nav-open-sheet" -> setNavModalOpen(tabID, root, "nav-sheet", true, "ModalBottomSheet open")
+            "btn-nav-close-sheet" -> setNavModalOpen(tabID, root, "nav-sheet", false, "ModalBottomSheet closed")
+            "btn-nav-sheet-ping" -> {
+                navSheetPings += 1
+                setTextOp(root, "nav-sheet-echo", "Interactive sheet pings: $navSheetPings")?.let {
+                    emitTimedOps(tabID, listOf(it))
+                }
+            }
+            "btn-nav-open-cover" -> setNavModalOpen(tabID, root, "nav-cover", true, "FullScreenDialog open")
+            "btn-nav-close-cover", "btn-nav-close-cover-icon" -> {
+                setNavModalOpen(tabID, root, "nav-cover", false, "FullScreenDialog closed")
+            }
+            "btn-nav-cover-ping" -> {
+                navCoverPings += 1
+                setTextOp(root, "nav-cover-echo", "Cover interactions: $navCoverPings")?.let {
+                    emitTimedOps(tabID, listOf(it))
+                }
+            }
+
+            // 14. Lifecycle & PWA (/lifecycle)
             "btn-lifecycle-increment" -> {
                 lifecycleCounterValue += 1
                 setTextOp(root, "lifecycle-counter-value", lifecycleCounterValue.toString())?.let {
@@ -523,13 +839,17 @@ class ShowcaseController(
                 engine.session(tabID)?.navigate(ShowcaseRoute.LIFECYCLE_AND_PWA.url)
             }
 
-            // 12. Resiliency & Benchmark
+            // 15. Resiliency & Diagnostics (/resiliency)
             "btn-res-unknown-tag" -> injectResiliencyFault(tabID, root, FaultKind.UNKNOWN_TAG)
             "btn-res-casing-typo" -> injectResiliencyFault(tabID, root, FaultKind.CASING_TYPO)
             "btn-res-bad-modifier" -> injectResiliencyFault(tabID, root, FaultKind.BAD_MODIFIER)
             "btn-res-nan-slider" -> injectResiliencyFault(tabID, root, FaultKind.NAN_SLIDER)
             "btn-res-clear" -> clearResiliencyFaults(tabID, root)
-            "btn-bench-run" -> runBenchmarkBurst(tabID)
+
+            // 16. Live Burst Benchmark (/benchmark)
+            "btn-bench-run" -> runBenchmarkBurst(tabID, burstRepeats = 1)
+            "btn-bench-run-5x" -> runBenchmarkBurst(tabID, burstRepeats = 5)
+            "btn-bench-reset" -> resetBenchmarkStats(tabID)
         }
     }
 
@@ -540,6 +860,9 @@ class ShowcaseController(
         state: FyreControlState,
     ) {
         when (id) {
+            "font-custom-url" -> {
+                customFontURLText = (state as? FyreControlState.Text)?.value.orEmpty()
+            }
             "chip-filter-compose" -> {
                 val checked = (state as? FyreControlState.Checked)?.isChecked == true
                 updateButtonsEcho(tabID, root, "FilterChip 'Jetpack Compose' -> selected=$checked")
@@ -584,6 +907,27 @@ class ShowcaseController(
                     switchCollectionsTab(tabID, idx)
                 }
             }
+            "gfx-rotation-slider" -> {
+                val num = (state as? FyreControlState.Numeric)?.value ?: return
+                if (num.isFinite()) {
+                    gfxRotationDegrees = num.toInt().coerceIn(-180, 180)
+                    applyGraphicsEffects(tabID, root)
+                }
+            }
+            "gfx-scale-slider" -> {
+                val num = (state as? FyreControlState.Numeric)?.value ?: return
+                if (num.isFinite()) {
+                    gfxScalePercent = num.toInt().coerceIn(60, 125)
+                    applyGraphicsEffects(tabID, root)
+                }
+            }
+            "gfx-alpha-slider" -> {
+                val num = (state as? FyreControlState.Numeric)?.value ?: return
+                if (num.isFinite()) {
+                    gfxAlphaPercent = num.toInt().coerceIn(20, 100)
+                    applyGraphicsEffects(tabID, root)
+                }
+            }
         }
     }
 
@@ -619,12 +963,60 @@ class ShowcaseController(
         if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
     }
 
-    private fun applyTypographyFont(tabID: FyreTabID, root: FyreSubtreeNode, family: String) {
-        val ops = mutableListOf<RenderOp>()
-        findByExplicitID(root, "typo-font-sample")?.let {
-            ops.add(RenderOp.SetAttribute(it.id, "fontFamily", family))
+    private fun launchRemoteFontLoad(
+        tabID: FyreTabID,
+        descriptors: List<FyreFontFaceDescriptor>,
+        label: String,
+    ) {
+        activeFontLoadJob?.cancel()
+        fontLoadGeneration += 1L
+        val generation = fontLoadGeneration
+
+        host.nodeSnapshot(tabID)?.let { currentRoot ->
+            emitRemoteFontStatus(
+                tabID = tabID,
+                root = currentRoot,
+                badge = "loading...",
+                status = "Fetching $label...",
+            )
         }
-        setTextOp(root, "typo-font-badge", family)?.let(ops::add)
+
+        activeFontLoadJob = controllerScope.launch {
+            var allLoaded = descriptors.isNotEmpty()
+            for (descriptor in descriptors) {
+                val ok = engine.fontRegistry.loadNow(descriptor, baseURL = ShowcaseRoute.TYPOGRAPHY.url)
+                if (!ok) allLoaded = false
+            }
+            if (generation != fontLoadGeneration) return@launch
+            val freshRoot = host.nodeSnapshot(tabID) ?: return@launch
+            val loadedNames = descriptors.map { it.family }.distinct().filter { engine.fontRegistry.isLoaded(it) }
+            if (allLoaded && loadedNames.isNotEmpty()) {
+                emitRemoteFontStatus(
+                    tabID = tabID,
+                    root = freshRoot,
+                    badge = "loaded",
+                    status = "Loaded $label (${loadedNames.joinToString(", ")}) -> FyreFontRegistry swapped live.",
+                )
+            } else {
+                emitRemoteFontStatus(
+                    tabID = tabID,
+                    root = freshRoot,
+                    badge = "failed",
+                    status = "Failed to load $label — verify network connectivity and a direct .ttf/.otf URL.",
+                )
+            }
+        }
+    }
+
+    private fun emitRemoteFontStatus(
+        tabID: FyreTabID,
+        root: FyreSubtreeNode,
+        badge: String,
+        status: String,
+    ) {
+        val ops = mutableListOf<RenderOp>()
+        setTextOp(root, "font-remote-badge", badge)?.let(ops::add)
+        setTextOp(root, "font-remote-status", status)?.let(ops::add)
         if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
     }
 
@@ -657,6 +1049,15 @@ class ShowcaseController(
         if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
     }
 
+    private fun selectButtonsMenuItem(tabID: FyreTabID, root: FyreSubtreeNode, message: String) {
+        val ops = mutableListOf<RenderOp>()
+        findByExplicitID(root, "demo-dropdown-menu")?.let { menu ->
+            ops.add(RenderOp.SetAttribute(menu.id, "expanded", "false"))
+        }
+        setTextOp(root, "buttons-last-action", message)?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
     private fun updateButtonsEcho(tabID: FyreTabID, root: FyreSubtreeNode, message: String) {
         setTextOp(root, "buttons-last-action", message)?.let {
             emitTimedOps(tabID, listOf(it))
@@ -679,7 +1080,10 @@ class ShowcaseController(
             }
             FyreDialogResponse.Dismissed -> "$label dismissed"
         }
-        updateButtonsEcho(tabID, root, msg)
+        val ops = mutableListOf<RenderOp>()
+        setTextOp(root, "nav-dialog-result", msg)?.let(ops::add)
+        setTextOp(root, "buttons-last-action", msg)?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
     }
 
     private fun selectFormPlan(tabID: FyreTabID, root: FyreSubtreeNode, plan: String) {
@@ -777,11 +1181,187 @@ class ShowcaseController(
         engine.session(tabID)?.reload()
     }
 
+    // ---- Graphics Playground (/graphics) ----
+
+    private fun applyGraphicsEffects(tabID: FyreTabID, root: FyreSubtreeNode) {
+        val scaleFloat = String.format(Locale.US, "%.2f", gfxScalePercent / 100.0)
+        val alphaFloat = String.format(Locale.US, "%.2f", gfxAlphaPercent / 100.0)
+        val nextStyle = "width(220.dp).height(112.dp).rotate(${gfxRotationDegrees}f).scale(${scaleFloat}f).alpha(${alphaFloat}f)." +
+            "shadow(elevation = 8.dp, shape = RoundedCornerShape(18.dp))." +
+            "background(Brush.linearGradient([#4f46e5, #9333ea, #db2777]), RoundedCornerShape(18.dp)).padding(16.dp)"
+
+        val ops = mutableListOf<RenderOp>()
+        findByExplicitID(root, "gfx-fx-card")?.let { ops.add(RenderOp.SetAttribute(it.id, "style", nextStyle)) }
+        setTextOp(root, "gfx-rotation-val", "${gfxRotationDegrees}°")?.let(ops::add)
+        setTextOp(root, "gfx-scale-val", "$gfxScalePercent%")?.let(ops::add)
+        setTextOp(root, "gfx-alpha-val", "$gfxAlphaPercent%")?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    private fun resetGraphicsEffects(tabID: FyreTabID, root: FyreSubtreeNode) {
+        gfxRotationDegrees = 0
+        gfxScalePercent = 100
+        gfxAlphaPercent = 100
+        val ops = mutableListOf<RenderOp>()
+        findByExplicitID(root, "gfx-rotation-slider")?.let {
+            ops.add(RenderOp.SetControlState(it.id, FyreControlState.Numeric(0.0, -180.0, 180.0, 15.0)))
+        }
+        findByExplicitID(root, "gfx-scale-slider")?.let {
+            ops.add(RenderOp.SetControlState(it.id, FyreControlState.Numeric(100.0, 60.0, 125.0, 5.0)))
+        }
+        findByExplicitID(root, "gfx-alpha-slider")?.let {
+            ops.add(RenderOp.SetControlState(it.id, FyreControlState.Numeric(100.0, 20.0, 100.0, 5.0)))
+        }
+        if (ops.isNotEmpty()) host.emitOps(tabID, ops)
+        applyGraphicsEffects(tabID, root)
+    }
+
+    // ---- Animations & Motion (/animations) ----
+
+    private fun toggleAnimationRace(tabID: FyreTabID, root: FyreSubtreeNode) {
+        animRaceFinished = !animRaceFinished
+        val targetOffset = if (animRaceFinished) "200.dp" else "0.dp"
+        val targetScale = if (animRaceFinished) "1.18" else "1.0"
+        val ops = mutableListOf<RenderOp>()
+        for (curve in AnimationsFixtures.raceCurves) {
+            findByExplicitID(root, "anim-race-${curve.id}")?.let { orb ->
+                ops.add(RenderOp.SetAttribute(orb.id, "offsetX", targetOffset))
+                ops.add(RenderOp.SetAttribute(orb.id, "scale", targetScale))
+            }
+        }
+        setTextOp(root, "btn-anim-race-label", if (animRaceFinished) "Reset Race" else "Race Curves!")
+            ?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    private fun toggleAnimationWave(tabID: FyreTabID, root: FyreSubtreeNode) {
+        animWaveLifted = !animWaveLifted
+        val targetOffsetY = if (animWaveLifted) "-22.dp" else "0.dp"
+        val targetScale = if (animWaveLifted) "1.25" else "1.0"
+        val ops = mutableListOf<RenderOp>()
+        for (i in AnimationsFixtures.waveDotColors.indices) {
+            findByExplicitID(root, "anim-wave-dot-$i")?.let { dot ->
+                ops.add(RenderOp.SetAttribute(dot.id, "offsetY", targetOffsetY))
+                ops.add(RenderOp.SetAttribute(dot.id, "scale", targetScale))
+            }
+        }
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    private fun toggleAnimationFlip(tabID: FyreTabID, root: FyreSubtreeNode) {
+        animCardFlipped = !animCardFlipped
+        val ops = mutableListOf<RenderOp>()
+        findByExplicitID(root, "anim-flip-front")?.let { front ->
+            ops.add(RenderOp.SetAttribute(front.id, "rotationY", if (animCardFlipped) "180" else "0"))
+            ops.add(RenderOp.SetAttribute(front.id, "alpha", if (animCardFlipped) "0.0" else "1.0"))
+        }
+        findByExplicitID(root, "anim-flip-back")?.let { back ->
+            ops.add(RenderOp.SetAttribute(back.id, "rotationY", if (animCardFlipped) "0" else "-180"))
+            ops.add(RenderOp.SetAttribute(back.id, "alpha", if (animCardFlipped) "1.0" else "0.0"))
+        }
+        setTextOp(root, "btn-anim-flip-label", if (animCardFlipped) "Flip to Front" else "Flip Card")
+            ?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    private fun toggleAnimationHero(tabID: FyreTabID, root: FyreSubtreeNode) {
+        animHeroExpanded = !animHeroExpanded
+        val ops = mutableListOf<RenderOp>()
+        findByExplicitID(root, "anim-hero-box")?.let { hero ->
+            ops.add(RenderOp.SetAttribute(hero.id, "padding", if (animHeroExpanded) "22.dp" else "14.dp"))
+            ops.add(RenderOp.SetAttribute(hero.id, "cornerRadius", if (animHeroExpanded) "24.dp" else "14.dp"))
+            ops.add(RenderOp.SetAttribute(hero.id, "backgroundColor", if (animHeroExpanded) "#dbeafe" else "#eef2ff"))
+            ops.add(RenderOp.SetAttribute(hero.id, "scale", if (animHeroExpanded) "1.02" else "1.0"))
+        }
+        findByExplicitID(root, "anim-hero-extra")?.let { extra ->
+            ops.add(RenderOp.SetAttribute(extra.id, "visible", animHeroExpanded.toString()))
+        }
+        setTextOp(root, "btn-anim-hero-label", if (animHeroExpanded) "Collapse" else "Expand")?.let(ops::add)
+        setTextOp(
+            root,
+            "anim-hero-detail",
+            if (animHeroExpanded) {
+                "Expanded state — animated padding, cornerRadius, color & revealed detail shelf."
+            } else {
+                "Compact state — tap Expand to animate padding, cornerRadius & backgroundColor."
+            },
+        )?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    private fun triggerKeyframe(tabID: FyreTabID, root: FyreSubtreeNode, preset: String) {
+        animKeyframeTrigger += 1
+        val ops = mutableListOf<RenderOp>()
+        findByExplicitID(root, "anim-keyframe")?.let { kf ->
+            ops.add(RenderOp.SetAttribute(kf.id, "preset", preset))
+            ops.add(RenderOp.SetAttribute(kf.id, "trigger", animKeyframeTrigger.toString()))
+        }
+        setTextOp(root, "anim-kf-status", "preset: $preset · #$animKeyframeTrigger")?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    private fun togglePhaseAnimators(tabID: FyreTabID, root: FyreSubtreeNode) {
+        animPhasePlaying = !animPhasePlaying
+        val playingValue = animPhasePlaying.toString()
+        val ops = mutableListOf<RenderOp>()
+        for (phaseID in listOf("anim-phase-pulse", "anim-phase-orbit", "anim-phase-breathe", "anim-phase-wave")) {
+            findByExplicitID(root, phaseID)?.let { node ->
+                ops.add(RenderOp.SetAttribute(node.id, "playing", playingValue))
+            }
+        }
+        setTextOp(root, "btn-anim-phase-label", if (animPhasePlaying) "Pause" else "Play")?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    private fun applyAnimatedCounterDelta(tabID: FyreTabID, root: FyreSubtreeNode, delta: Int) {
+        animCounterValue += delta
+        findByExplicitID(root, "anim-counter")?.let { counter ->
+            emitTimedOps(tabID, listOf(RenderOp.SetAttribute(counter.id, "value", animCounterValue.toString())))
+        }
+    }
+
     private fun switchCrossfadeScene(tabID: FyreTabID, root: FyreSubtreeNode, scene: String) {
-        findByExplicitID(root, "gfx-crossfade")?.let {
+        findByExplicitID(root, "anim-crossfade")?.let {
             emitTimedOps(tabID, listOf(RenderOp.SetAttribute(it.id, "targetState", scene)))
         }
     }
+
+    // ---- Images, Icons & AsyncImage (/media) ----
+
+    private fun switchAsyncMediaImage(
+        tabID: FyreTabID,
+        root: FyreSubtreeNode,
+        url: String,
+        badge: String,
+        status: String,
+    ) {
+        val ops = mutableListOf<RenderOp>()
+        findByExplicitID(root, "media-async-preview")?.let { img ->
+            ops.add(RenderOp.SetAttribute(img.id, "src", url))
+        }
+        setTextOp(root, "media-async-badge", badge)?.let(ops::add)
+        setTextOp(root, "media-async-status", status)?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    // ---- Navigation, Sheets & Dialogs (/navigation) ----
+
+    private fun setNavModalOpen(
+        tabID: FyreTabID,
+        root: FyreSubtreeNode,
+        modalID: String,
+        open: Boolean,
+        status: String,
+    ) {
+        val ops = mutableListOf<RenderOp>()
+        findByExplicitID(root, modalID)?.let { modal ->
+            ops.add(RenderOp.SetAttribute(modal.id, "open", open.toString()))
+        }
+        setTextOp(root, "nav-modal-status", status)?.let(ops::add)
+        if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
+    }
+
+    // ---- Resiliency Lab (/resiliency) ----
 
     private enum class FaultKind {
         UNKNOWN_TAG,
@@ -856,18 +1436,20 @@ class ShowcaseController(
                 id = baseID,
                 kind = FyreNodeKind.ELEMENT,
                 tagName = "Slider",
-                attributes = mapOf("min" to "NaN", "max" to "NaN", "value" to "NaN"),
-                controlState = FyreControlState.Numeric(value = Double.NaN, min = Double.NaN, max = Double.NaN),
+                attributes = mapOf("min" to "100", "max" to "0", "value" to "NaN"),
+                controlState = FyreControlState.Numeric(value = Double.NaN, min = 100.0, max = 0.0),
             )
         }
 
         injectedFaultNodeIDs.add(faultNode.id)
         resiliencyInjectedCount = injectedFaultNodeIDs.size
         val lastChildID = stage.children.lastOrNull()?.id
+        val diagCount = (engine.session(tabID)?.debugDiagnostics?.size ?: 0) + 1
         val ops = mutableListOf<RenderOp>(
             RenderOp.InsertSubtree(parentID = stage.id, previousSiblingID = lastChildID, node = faultNode),
         )
         setTextOp(root, "res-fault-count", "$resiliencyInjectedCount faults injected")?.let(ops::add)
+        setTextOp(root, "res-diag-count", "$diagCount+ diagnostics captured")?.let(ops::add)
         setTextOp(root, "res-stage-placeholder", "Faults isolated cleanly below — inspect Diagnostics in Source Inspector.")
             ?.let(ops::add)
         emitTimedOps(tabID, ops)
@@ -881,6 +1463,7 @@ class ShowcaseController(
         injectedFaultNodeIDs.clear()
         resiliencyInjectedCount = 0
         setTextOp(root, "res-fault-count", "0 faults injected")?.let(ops::add)
+        setTextOp(root, "res-diag-count", "0 active faults")?.let(ops::add)
         setTextOp(root, "res-stage-placeholder", "Sandbox clean — tap any fault injector above.")?.let(ops::add)
         if (ops.isNotEmpty()) emitTimedOps(tabID, ops)
     }
@@ -973,6 +1556,13 @@ class ShowcaseController(
 
     companion object {
         private const val MAX_BENCHMARK_SAMPLES = 200
+
+        const val GOOGLE_FONT_PLAYFAIR_URL: String =
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf"
+        const val GOOGLE_FONT_JETBRAINS_URL: String =
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/fonts/ttf/JetBrainsMono-Regular.ttf"
+        const val GOOGLE_FONT_PACIFICO_URL: String =
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/pacifico/Pacifico-Regular.ttf"
 
         private val VSS_THEMES = listOf(
             VSSTheme("Default", null, "#4f46e5"),

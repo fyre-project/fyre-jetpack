@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import dev.fyre.bridge.FyreConnectionState
+import dev.fyre.bridge.FyreDialogResponse
 import dev.fyre.bridge.FyreLifecycleTemplateKind
 import dev.fyre.bridge.FyreNodeKind
 import dev.fyre.bridge.FyreTargetPlatform
@@ -20,15 +21,19 @@ import dev.fyre.jetpack.core.FyreLifecycleTemplateTier
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.FyreTabSession
 import dev.fyre.jetpack.core.FyreView
+import dev.fyre.showcase.fixtures.NavigationFixtures
 import dev.fyre.showcase.fixtures.RuntimeFixtures
 import dev.fyre.showcase.fixtures.ShowcaseFixtures
+import dev.fyre.showcase.fixtures.ShowcaseImageResourceFetcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -55,18 +60,23 @@ class ShowcaseFixturesTests {
     }
 
     // ------------------------------------------------------------------
-    // 1. All 12 clean showcase documents + lifecycle sub-routes parse,
+    // 1. All 16 clean showcase documents + nested sub-routes parse,
     //    resolve VSS cleanly, and render via FyreView with ZERO warnings!
     // ------------------------------------------------------------------
 
     @Test
     fun allCleanShowcaseDocumentsParseAndRenderWithZeroDiagnostics() = runBlocking {
-        // Verify strict XML parsing for all 12 showcase routes + lifecycle sub-routes.
+        assertEquals("Expected 16 showcase routes", 16, ShowcaseRoute.entries.size)
+        assertEquals("Expected 5 showcase sections", 5, ShowcaseSection.entries.size)
+
+        // Verify strict XML parsing for all 16 showcase routes + sub-routes.
         for (route in ShowcaseRoute.entries) {
             val vml = ShowcaseFixtures.sourceVML(route)
             val parsed = LocalVMLParser.parse(vml)
             assertTrue("Expected parsed nodes for ${route.path}", parsed.nodeCount > 1L)
         }
+        assertTrue(LocalVMLParser.parse(NavigationFixtures.detail1VML()).nodeCount > 1L)
+        assertTrue(LocalVMLParser.parse(NavigationFixtures.detail2VML()).nodeCount > 1L)
         assertTrue(LocalVMLParser.parse(RuntimeFixtures.bundledLifecycleVML).nodeCount > 1L)
         assertTrue(LocalVMLParser.parse(RuntimeFixtures.lifecycleCachedVML).nodeCount > 1L)
         assertTrue(LocalVMLParser.parse(RuntimeFixtures.lifecycleUncachedVML).nodeCount > 1L)
@@ -158,7 +168,77 @@ class ShowcaseFixturesTests {
     }
 
     // ------------------------------------------------------------------
-    // 3. End-to-end VSS (/vss) flow: initial resolvedStyleStatements,
+    // 3. End-to-end Typography (/typography): local deterministic font
+    //    fetch + reset, custom URL validation, Markdown, inline spans,
+    //    formatters, and live dates with zero diagnostics.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun typographyFetchesLocalFontsResetsAndRendersRichTextAndFormatters() = runBlocking {
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.TYPOGRAPHY,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            controller.engine.fontRegistry.clearRemoteFonts()
+            val session = controller.start()
+            composeRule.setContent {
+                MaterialTheme {
+                    FyreView(session = session, modifier = Modifier.fillMaxSize())
+                }
+            }
+            composeRule.waitForIdle()
+
+            val root = session.store.rootNode!!
+            assertEquals("fallback", findNodeByID(root, "font-remote-badge")!!.textContent)
+            assertFalse(controller.engine.fontRegistry.isLoaded("FyreEditorial"))
+            assertFalse(controller.engine.fontRegistry.isLoaded("FyreTypewriter"))
+
+            // Verify Markdown, inline spans, and formatters rendered cleanly.
+            composeRule.onNodeWithText("Native AnnotatedString Markdown", substring = true).assertExists()
+            composeRule.onNodeWithText("$1,249.95").assertExists()
+            composeRule.onNodeWithText("87.5%").assertExists()
+            composeRule.onNodeWithText("1,234,567.89").assertExists()
+
+            // Fetch deterministic local FyreEditorial font.
+            session.activate(findNodeByID(root, "btn-font-load-editorial")!!)
+            controller.awaitPendingFontLoad()
+            composeRule.waitForIdle()
+
+            assertTrue(controller.engine.fontRegistry.isLoaded("FyreEditorial"))
+            assertEquals("loaded", findNodeByID(session.store.rootNode!!, "font-remote-badge")!!.textContent)
+
+            // Fetch deterministic local FyreTypewriter font.
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-font-load-typewriter")!!)
+            controller.awaitPendingFontLoad()
+            composeRule.waitForIdle()
+
+            assertTrue(controller.engine.fontRegistry.isLoaded("FyreTypewriter"))
+            assertEquals("loaded", findNodeByID(session.store.rootNode!!, "font-remote-badge")!!.textContent)
+
+            // Empty custom URL shows validation feedback without crashing.
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-font-load-url")!!)
+            composeRule.waitForIdle()
+            assertEquals("invalid url", findNodeByID(session.store.rootNode!!, "font-remote-badge")!!.textContent)
+
+            // Reset clears remote fonts back to system fallback.
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-font-reset")!!)
+            composeRule.waitForIdle()
+            assertFalse(controller.engine.fontRegistry.isLoaded("FyreEditorial"))
+            assertFalse(controller.engine.fontRegistry.isLoaded("FyreTypewriter"))
+            assertEquals("fallback", findNodeByID(session.store.rootNode!!, "font-remote-badge")!!.textContent)
+
+            val problems = session.debugDiagnostics.filter {
+                it.severity == FyreDiagnosticSeverity.WARNING || it.severity == FyreDiagnosticSeverity.ERROR
+            }
+            assertTrue("Expected zero diagnostics on /typography, got: $problems", problems.isEmpty())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 4. End-to-end VSS (/vss) flow: initial resolvedStyleStatements,
     //    zero diagnostics, live .compact / .highlighted / .vss-unstyled
     //    (reset;) / theme tokens / data-pad (attr()) updates, zero reload!
     // ------------------------------------------------------------------
@@ -184,7 +264,6 @@ class ShowcaseFixturesTests {
             val inlineBadge = findNodeByID(session.store.rootNode!!, "vss-inline-badge")!!
             val progressive = findNodeByID(session.store.rootNode!!, "vss-progressive-card")!!
 
-            // Initial VSS resolved statements populated from /styles/jetpack.vss + /styles/tokens.vss + inline <style>.
             assertNotNull(card.resolvedStyleStatements)
             assertTrue(card.resolvedStyleStatements!!.any { it.contains("padding(16)") })
             assertTrue(heading.resolvedStyleStatements!!.any { it.contains("#4f46e5") })
@@ -196,32 +275,27 @@ class ShowcaseFixturesTests {
             }
             assertTrue("Expected zero VSS diagnostics, got: $initialProblems", initialProblems.isEmpty())
 
-            // Toggle .compact -> padding drops from 16 to 8 via --card-pad override.
             session.activate(findNodeByID(session.store.rootNode!!, "vss-toggle-compact")!!)
             composeRule.waitForIdle()
             assertEquals(initialRootID, session.store.rootNode!!.id)
             assertTrue(card.resolvedStyleStatements!!.any { it.contains("padding(8)") })
 
-            // Toggle .highlighted -> adds 2.dp border with var(--brand-primary) and shadow.
             session.activate(findNodeByID(session.store.rootNode!!, "vss-toggle-highlight")!!)
             composeRule.waitForIdle()
             assertTrue(card.resolvedStyleStatements!!.any { it.contains("border(2.dp, #4f46e5") })
 
-            // Cycle theme -> Ocean (#0ea5e9) inherits into child heading & inline badge!
             session.activate(findNodeByID(session.store.rootNode!!, "vss-cycle-theme")!!)
             composeRule.waitForIdle()
             assertTrue(card.resolvedStyleStatements!!.any { it.contains("#0ea5e9") })
             assertTrue(heading.resolvedStyleStatements!!.any { it.contains("#0ea5e9") })
             assertTrue(inlineBadge.resolvedStyleStatements!!.any { it.contains("#0ea5e9") })
 
-            // Turn off compact and cycle data-pad (attr()) -> changes 16 -> 24.
             session.activate(findNodeByID(session.store.rootNode!!, "vss-toggle-compact")!!)
             session.activate(findNodeByID(session.store.rootNode!!, "vss-cycle-pad")!!)
             composeRule.waitForIdle()
             assertEquals("24", card.attributeValue("data-pad"))
             assertTrue(card.resolvedStyleStatements!!.any { it.contains("padding(24)") })
 
-            // Toggle .vss-unstyled (@layer utilities { reset; padding(10.dp); }) -> strips all prior modifiers!
             session.activate(findNodeByID(session.store.rootNode!!, "vss-toggle-reset")!!)
             composeRule.waitForIdle()
             assertEquals(listOf("padding(10.dp)"), card.resolvedStyleStatements)
@@ -237,7 +311,285 @@ class ShowcaseFixturesTests {
     }
 
     // ------------------------------------------------------------------
-    // 4. End-to-end Lifecycle & PWA (/lifecycle) flow: Tier 1 <head>
+    // 5. End-to-end Animations (/animations): 5-curve race, 6-dot wave,
+    //    3D flip, hero morph, KeyframeAnimator, PhaseAnimator, counter,
+    //    AnimatedVisibility, and Crossfade.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun animationsScreenDrivesAllInteractivePrimitivesWithZeroDiagnostics() = runBlocking {
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.ANIMATIONS,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val session = controller.start()
+            composeRule.setContent {
+                MaterialTheme {
+                    FyreView(session = session, modifier = Modifier.fillMaxSize())
+                }
+            }
+            composeRule.waitForIdle()
+
+            val root = session.store.rootNode!!
+
+            // 1. 5-Curve Physics Race
+            session.activate(findNodeByID(root, "btn-anim-race")!!)
+            composeRule.mainClock.advanceTimeBy(300L)
+            composeRule.waitForIdle()
+            for (curveId in listOf("linear", "bezier", "smooth", "bouncy", "underdamped")) {
+                val orb = findNodeByID(session.store.rootNode!!, "anim-race-$curveId")!!
+                assertEquals("200.dp", orb.attributeValue("offsetX"))
+                assertEquals("1.18", orb.attributeValue("scale"))
+            }
+
+            // 2. Staggered Wave Cascade (6 dots)
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-wave")!!)
+            composeRule.mainClock.advanceTimeBy(200L)
+            composeRule.waitForIdle()
+            for (i in 0 until 6) {
+                val dot = findNodeByID(session.store.rootNode!!, "anim-wave-dot-$i")!!
+                assertEquals("-22.dp", dot.attributeValue("offsetY"))
+            }
+
+            // 3. 3D Perspective Card Flip
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-flip")!!)
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitForIdle()
+            assertEquals("180", findNodeByID(session.store.rootNode!!, "anim-flip-front")!!.attributeValue("rotationY"))
+            assertEquals("0", findNodeByID(session.store.rootNode!!, "anim-flip-back")!!.attributeValue("rotationY"))
+
+            // 4. Hero Expand/Collapse Morph
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-hero")!!)
+            composeRule.waitForIdle()
+            assertEquals("22.dp", findNodeByID(session.store.rootNode!!, "anim-hero-box")!!.attributeValue("padding"))
+            assertEquals("true", findNodeByID(session.store.rootNode!!, "anim-hero-extra")!!.attributeValue("visible"))
+
+            // 5. KeyframeAnimator presets (bounce, spin, shake)
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-kf-bounce")!!)
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-kf-spin")!!)
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-kf-shake")!!)
+            composeRule.mainClock.advanceTimeBy(300L)
+            composeRule.waitForIdle()
+            val kfNode = findNodeByID(session.store.rootNode!!, "anim-keyframe")!!
+            assertEquals("shake", kfNode.attributeValue("preset"))
+            assertEquals("3", kfNode.attributeValue("trigger"))
+
+            // 6. PhaseAnimator Pause/Play toggle
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-phase-toggle")!!)
+            composeRule.waitForIdle()
+            assertEquals("false", findNodeByID(session.store.rootNode!!, "anim-phase-pulse")!!.attributeValue("playing"))
+            assertEquals("false", findNodeByID(session.store.rootNode!!, "anim-phase-orbit")!!.attributeValue("playing"))
+
+            // 7. AnimatedCounter (-10, -1, +1, +10)
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-counter-add10")!!)
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-counter-add1")!!)
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-counter-sub1")!!)
+            composeRule.mainClock.advanceTimeBy(300L)
+            composeRule.waitForIdle()
+            assertEquals("138", findNodeByID(session.store.rootNode!!, "anim-counter")!!.attributeValue("value"))
+            composeRule.onNodeWithText("138").assertExists()
+
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-counter-sub10")!!)
+            composeRule.mainClock.advanceTimeBy(300L)
+            composeRule.waitForIdle()
+            assertEquals("128", findNodeByID(session.store.rootNode!!, "anim-counter")!!.attributeValue("value"))
+
+            // 8. AnimatedVisibility & Crossfade
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-toggle-visibility")!!)
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-anim-scene-sunset")!!)
+            composeRule.waitForIdle()
+            assertEquals("false", findNodeByID(session.store.rootNode!!, "anim-visibility")!!.attributeValue("visible"))
+            assertEquals("sunset", findNodeByID(session.store.rootNode!!, "anim-crossfade")!!.attributeValue("targetState"))
+
+            val problems = session.debugDiagnostics.filter {
+                it.severity == FyreDiagnosticSeverity.WARNING || it.severity == FyreDiagnosticSeverity.ERROR
+            }
+            assertTrue("Expected zero diagnostics on /animations, got: $problems", problems.isEmpty())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 6. End-to-end Media (/media): ShowcaseImageResourceFetcher PNGs,
+    //    AsyncImage success loading & 404 error slot fallback.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun mediaScreenServesProceduralPngsAndRendersAsyncImageSuccessAnd404Slot() = runBlocking {
+        // Verify deterministic procedural PNG generator produces valid PNG headers & 404 errors.
+        val fetcher = ShowcaseImageResourceFetcher()
+        for (url in listOf(
+            ShowcaseImageResourceFetcher.AURORA_URL,
+            ShowcaseImageResourceFetcher.SUNSET_URL,
+            ShowcaseImageResourceFetcher.EMERALD_URL,
+        )) {
+            val response = fetcher.fetchImageData(url, maxBytes = 1024 * 1024)
+            assertEquals(200, response.statusCode)
+            assertEquals("image/png", response.mimeType)
+            assertTrue("Expected valid PNG signature for $url", response.data.size > 32)
+            assertEquals(0x89.toByte(), response.data[0])
+            assertEquals('P'.code.toByte(), response.data[1])
+            assertEquals('N'.code.toByte(), response.data[2])
+            assertEquals('G'.code.toByte(), response.data[3])
+        }
+        var threw404 = false
+        try {
+            fetcher.fetchImageData(ShowcaseImageResourceFetcher.BROKEN_URL, maxBytes = 1024 * 1024)
+        } catch (e: IllegalStateException) {
+            threw404 = e.message?.contains("404") == true
+        }
+        assertTrue("Expected HTTP 404 exception for broken.png", threw404)
+
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.IMAGES_AND_MEDIA,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val session = controller.start()
+            composeRule.setContent {
+                MaterialTheme {
+                    FyreView(session = session, modifier = Modifier.fillMaxSize())
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Wait for background IO decode of aurora.png to populate the image cache.
+            repeat(50) {
+                if (controller.engine.imageLoader.cached(ShowcaseImageResourceFetcher.AURORA_URL) != null) return@repeat
+                delay(20)
+                composeRule.waitForIdle()
+            }
+            assertNotNull(
+                "Expected aurora.png decoded and cached by FyreImageLoader",
+                controller.engine.imageLoader.cached(ShowcaseImageResourceFetcher.AURORA_URL),
+            )
+
+            // Switch to Sunset -> Emerald -> Broken 404 error slot.
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-media-sunset")!!)
+            composeRule.waitForIdle()
+            assertEquals(
+                ShowcaseImageResourceFetcher.SUNSET_URL,
+                findNodeByID(session.store.rootNode!!, "media-async-preview")!!.attributeValue("src"),
+            )
+            assertEquals("sunset.png", findNodeByID(session.store.rootNode!!, "media-async-badge")!!.textContent)
+
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-media-broken")!!)
+            composeRule.waitForIdle()
+            repeat(50) {
+                composeRule.waitForIdle()
+                val found = runCatching {
+                    composeRule.onNodeWithText("HTTP 404 · Graceful Error Slot").assertExists()
+                    true
+                }.getOrDefault(false)
+                if (found) return@repeat
+                delay(20)
+            }
+            composeRule.onNodeWithText("HTTP 404 · Graceful Error Slot").assertExists()
+
+            val problems = session.debugDiagnostics.filter {
+                it.severity == FyreDiagnosticSeverity.WARNING || it.severity == FyreDiagnosticSeverity.ERROR
+            }
+            assertTrue("Expected zero diagnostics on /media, got: $problems", problems.isEmpty())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 7. End-to-end Navigation (/navigation): Detail #1 -> Detail #2 ->
+    //    Pop to Root, ModalBottomSheet + FullScreenDialog open/dismiss,
+    //    and native Alert/Confirm/Prompt dialog readout.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun navigationScreenSupportsPushPopToRootModalsAndDialogs() = runBlocking {
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.NAVIGATION,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val session = controller.start()
+            composeRule.setContent {
+                MaterialTheme {
+                    FyreView(session = session, modifier = Modifier.fillMaxSize())
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. ModalBottomSheet open -> interactive ping -> dismiss CustomEvent syncs open="false".
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-nav-open-sheet")!!)
+            composeRule.waitForIdle()
+            val sheetNode = findNodeByID(session.store.rootNode!!, "nav-sheet")!!
+            assertEquals("true", sheetNode.attributeValue("open"))
+            composeRule.onNodeWithText("Material 3 Bottom Sheet").assertExists()
+
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-nav-sheet-ping")!!)
+            composeRule.waitForIdle()
+            assertEquals("Interactive sheet pings: 1", findNodeByID(session.store.rootNode!!, "nav-sheet-echo")!!.textContent)
+
+            session.dispatchCustomEvent(sheetNode, "dismiss")
+            composeRule.waitForIdle()
+            assertEquals("false", findNodeByID(session.store.rootNode!!, "nav-sheet")!!.attributeValue("open"))
+            composeRule.onNodeWithText("Material 3 Bottom Sheet").assertDoesNotExist()
+
+            // 2. FullScreenDialog open -> interactive action -> dismiss CustomEvent syncs open="false".
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-nav-open-cover")!!)
+            composeRule.waitForIdle()
+            val coverNode = findNodeByID(session.store.rootNode!!, "nav-cover")!!
+            assertEquals("true", coverNode.attributeValue("open"))
+            composeRule.onNodeWithText("Edge-to-Edge FullScreenDialog").assertExists()
+
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-nav-cover-ping")!!)
+            composeRule.waitForIdle()
+            assertEquals("Cover interactions: 1", findNodeByID(session.store.rootNode!!, "nav-cover-echo")!!.textContent)
+
+            session.dispatchCustomEvent(coverNode, "dismiss")
+            composeRule.waitForIdle()
+            assertEquals("false", findNodeByID(session.store.rootNode!!, "nav-cover")!!.attributeValue("open"))
+            composeRule.onNodeWithText("Edge-to-Edge FullScreenDialog").assertDoesNotExist()
+
+            // 3. Dialog bridge readout (Prompt).
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-nav-dialog-prompt")!!)
+            composeRule.waitForIdle()
+            assertNotNull("Expected activeDialog on Prompt trigger", session.activeDialog)
+            session.respondToDialog(FyreDialogResponse.Accepted("Fyre Jetpack"))
+            composeRule.waitForIdle()
+            assertEquals(
+                "Prompt accepted -> \"Fyre Jetpack\"",
+                findNodeByID(session.store.rootNode!!, "nav-dialog-result")!!.textContent,
+            )
+
+            // 4. Push Detail #1 -> Detail #2 -> Pop to Root!
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-nav-detail-1")!!)
+            composeRule.waitForIdle()
+            assertEquals(ShowcaseFixtures.previewURL(NavigationFixtures.DETAIL_1_PATH), session.currentURL)
+            assertEquals(1, session.historyDepth)
+            composeRule.onNodeWithText("Detail Screen #1").assertExists()
+
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-nav-detail-2")!!)
+            composeRule.waitForIdle()
+            assertEquals(ShowcaseFixtures.previewURL(NavigationFixtures.DETAIL_2_PATH), session.currentURL)
+            assertEquals(2, session.historyDepth)
+            composeRule.onNodeWithText("Detail Screen #2").assertExists()
+
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-nav-pop-root")!!)
+            composeRule.waitForIdle()
+            assertEquals(ShowcaseRoute.NAVIGATION.url, session.currentURL)
+            composeRule.onNodeWithText("Navigation, Sheets & Dialogs").assertExists()
+
+            val problems = session.debugDiagnostics.filter {
+                it.severity == FyreDiagnosticSeverity.WARNING || it.severity == FyreDiagnosticSeverity.ERROR
+            }
+            assertTrue("Expected zero diagnostics on /navigation, got: $problems", problems.isEmpty())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 8. End-to-end Lifecycle & PWA (/lifecycle) flow: Tier 1 <head>
     //    templates, offline cache hit, offline cache miss, HTTP 503 error.
     // ------------------------------------------------------------------
 
@@ -256,20 +608,17 @@ class ShowcaseFixturesTests {
             }
             composeRule.waitForIdle()
 
-            // Verify Tier 1 live remote <head> templates extracted for all 4 lifecycle kinds.
             for (kind in FyreLifecycleTemplateKind.entries) {
                 val resolved = controller.engine.lifecycleTemplates.resolve(kind, ShowcaseRoute.LIFECYCLE_AND_PWA.url)
                 assertNotNull("Expected Tier 1 template for $kind", resolved)
                 assertEquals(FyreLifecycleTemplateTier.LIVE_REMOTE, resolved!!.tier)
             }
 
-            // 1. Offline Cache Hit -> stays Connected!
             controller.simulateLifecycleOfflineCacheHit()
             composeRule.waitForIdle()
             assertEquals(FyreConnectionState.Connected, session.connectionState)
             composeRule.onNodeWithText("Served From Offline Cache").assertExists()
 
-            // 2. Offline Cache Miss -> Disconnected overlay!
             controller.simulateLifecycleOfflineCacheMiss()
             composeRule.waitForIdle()
             assertTrue(
@@ -278,7 +627,6 @@ class ShowcaseFixturesTests {
             )
             composeRule.onNodeWithText("Offline Overlay (Tier 1)").assertExists()
 
-            // 3. HTTP 503 -> Error replace takeover displaying context="statusCode" and context="errorMessage"!
             controller.simulateLifecycleHttp503()
             composeRule.waitForIdle()
             val errorState = session.connectionState as? FyreConnectionState.Error
@@ -288,7 +636,6 @@ class ShowcaseFixturesTests {
             composeRule.onNodeWithText("503").assertExists()
             composeRule.onNodeWithText("Upstream Service Temporarily Unavailable (simulated HTTP 503).").assertExists()
 
-            // 4. Reconnect -> restores Connected live document!
             controller.reconnectLifecycle()
             composeRule.waitForIdle()
             assertEquals(FyreConnectionState.Connected, session.connectionState)
@@ -298,14 +645,13 @@ class ShowcaseFixturesTests {
     }
 
     // ------------------------------------------------------------------
-    // 5. End-to-end Resiliency & 200-op Benchmark (/resiliency) flow +
-    //    Device Native simulated target negotiation.
+    // 9. Dedicated Resiliency Lab (/resiliency) fault isolation & clear.
     // ------------------------------------------------------------------
 
     @Test
-    fun resiliencyLabIsolatesFaultsAndBenchmarkComputesPercentiles() = runBlocking {
+    fun resiliencyLabIsolatesFaultsCleanly() = runBlocking {
         val controller = ShowcaseController(
-            initialRoute = ShowcaseRoute.RESILIENCY_AND_BENCHMARK,
+            initialRoute = ShowcaseRoute.RESILIENCY_LAB,
             mainDispatcher = Dispatchers.Unconfined,
         )
         try {
@@ -317,10 +663,8 @@ class ShowcaseFixturesTests {
             }
             composeRule.waitForIdle()
 
-            // Initially clean (zero diagnostics).
             assertTrue(session.debugDiagnostics.isEmpty())
 
-            // Inject all 4 fault categories safely without crashing Compose!
             val root = session.store.rootNode!!
             session.activate(findNodeByID(root, "btn-res-unknown-tag")!!)
             session.activate(findNodeByID(root, "btn-res-casing-typo")!!)
@@ -336,16 +680,41 @@ class ShowcaseFixturesTests {
             assertTrue("Expected FYRE-MOD-002 in $codes", FyreDiagnosticCode.INVALID_MODIFIER_ARGS in codes)
             assertTrue("Expected FYRE-ATTR-001 in $codes", FyreDiagnosticCode.INVALID_ATTRIBUTE in codes)
 
-            // Clear sandbox cleanly.
             session.activate(findNodeByID(session.store.rootNode!!, "btn-res-clear")!!)
             composeRule.waitForIdle()
             assertEquals(0, controller.resiliencyInjectedCount)
+        } finally {
+            controller.shutdown()
+        }
+    }
 
-            // Run 200-op RenderCommit burst benchmark!
+    // ------------------------------------------------------------------
+    // 10. Dedicated Live Burst Benchmark (/benchmark) + Reset Stats.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun benchmarkScreenComputesPercentilesAndResetsStats() = runBlocking {
+        val controller = ShowcaseController(
+            initialRoute = ShowcaseRoute.BENCHMARK,
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val session = controller.start()
+            composeRule.setContent {
+                MaterialTheme {
+                    FyreView(session = session, modifier = Modifier.fillMaxSize())
+                }
+            }
+            composeRule.waitForIdle()
+
+            assertTrue(session.debugDiagnostics.isEmpty())
+            assertEquals("idle", findNodeByID(session.store.rootNode!!, "bench-row-0")!!.textContent)
+
             session.activate(findNodeByID(session.store.rootNode!!, "btn-bench-run")!!)
             composeRule.waitForIdle()
 
             assertEquals(1, controller.benchmarkBurstCount)
+            assertEquals(RuntimeFixtures.BENCHMARK_OPS_PER_BURST, controller.benchmarkTotalOps)
             val p50 = controller.benchmarkP50Ms
             val p95 = controller.benchmarkP95Ms
             assertNotNull("Expected finite benchmarkP50Ms", p50)
@@ -353,10 +722,24 @@ class ShowcaseFixturesTests {
             assertTrue("Expected finite non-negative p50, got $p50", p50!!.isFinite() && p50 >= 0.0)
             assertTrue("Expected finite non-negative p95 >= p50, got p95=$p95 p50=$p50", p95!!.isFinite() && p95 >= p50)
             assertNotEquals("idle", findNodeByID(session.store.rootNode!!, "bench-row-0")!!.textContent)
+
+            session.activate(findNodeByID(session.store.rootNode!!, "btn-bench-reset")!!)
+            composeRule.waitForIdle()
+
+            assertEquals(0, controller.benchmarkBurstCount)
+            assertEquals(0, controller.benchmarkTotalOps)
+            assertNull(controller.benchmarkP50Ms)
+            assertNull(controller.benchmarkP95Ms)
+            assertEquals("idle", findNodeByID(session.store.rootNode!!, "bench-row-0")!!.textContent)
+            assertEquals("-- ms", findNodeByID(session.store.rootNode!!, "bench-p50")!!.textContent)
         } finally {
             controller.shutdown()
         }
     }
+
+    // ------------------------------------------------------------------
+    // 11. Device Native (/device-native) Accept header negotiation.
+    // ------------------------------------------------------------------
 
     @Test
     fun deviceNativeSwitcherNegotiatesAcceptHeaderAcrossTargets() = runBlocking {

@@ -37,7 +37,6 @@ private val NON_VISUAL_METADATA_TAGS = setOf(
     "title",
     "script",
     "style",
-    "FontFace",
 )
 
 /**
@@ -84,6 +83,14 @@ fun NodeView(
         return
     }
 
+    if (tag == "FontFace") {
+        val engine = LocalFyreEngine.current
+        val parser = engine?.modifierParser ?: LocalFyreModifierParser.current
+        val registry = engine?.registry ?: parser.registry
+        registry.element(tag)?.invoke(node, Modifier, FyreResolvedStyle.EMPTY)
+        return
+    }
+
     if (tag == "vml") {
         val body = node.children.firstOrNull { it.kind == FyreNodeKind.ELEMENT && it.tagName == "body" }
         if (body != null) {
@@ -92,9 +99,11 @@ fun NodeView(
             }
         } else {
             val renderables = node.renderableNonTemplateChildren().filter { it.tagName !in NON_VISUAL_METADATA_TAGS }
+            val visualCount = renderables.count { it.tagName != "FontFace" }
             for (child in renderables) {
                 key(child.id) {
-                    NodeView(node = child, modifier = if (renderables.size == 1) modifier else Modifier)
+                    val childMod = if (child.tagName != "FontFace" && visualCount == 1) modifier else Modifier
+                    NodeView(node = child, modifier = childMod)
                 }
             }
         }

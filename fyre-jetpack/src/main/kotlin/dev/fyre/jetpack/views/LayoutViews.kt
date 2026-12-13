@@ -43,6 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.LocalFyreBoxScope
 import dev.fyre.jetpack.core.LocalFyreColumnScope
@@ -584,12 +586,7 @@ object LayoutViews {
 
             ModalBottomSheet(
                 onDismissRequest = {
-                    session?.dispatchAttributeMutation(
-                        node = node,
-                        name = openAttrName,
-                        value = "false",
-                        eventName = "dismiss",
-                    )
+                    session?.dispatchCustomEvent(node, "dismiss")
                 },
                 modifier = modifier,
                 containerColor = containerColor,
@@ -597,6 +594,46 @@ object LayoutViews {
             ) {
                 CompositionLocalProvider(LocalFyreColumnScope provides this) {
                     RenderChildren(node)
+                }
+            }
+        }
+
+        registry.registerElement("FullScreenDialog") { node, modifier, resolvedStyle ->
+            val session = LocalFyreSession.current
+            val openAttrName = when {
+                node.attributes.containsKey("open") -> "open"
+                node.attributes.containsKey("visible") -> "visible"
+                node.attributes.containsKey("isPresented") -> "isPresented"
+                else -> "open"
+            }
+            val isOpen = node.boolAttribute(openAttrName, default = false)
+            if (!isOpen) return@registerElement
+
+            val dismissOnBackPress = node.boolAttribute("dismissOnBackPress", default = true)
+            val containerColor = resolvedStyle.containerColor
+                ?: parseColorString(node.attributeValue("containerColor") ?: node.attributeValue("color"))
+                ?: MaterialTheme.colorScheme.background
+            val contentColor = resolvedStyle.contentColor
+                ?: parseColorString(node.attributeValue("contentColor"))
+                ?: contentColorFor(containerColor)
+
+            Dialog(
+                onDismissRequest = {
+                    session?.dispatchCustomEvent(node, "dismiss")
+                },
+                properties = DialogProperties(
+                    dismissOnBackPress = dismissOnBackPress,
+                    dismissOnClickOutside = false,
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false,
+                ),
+            ) {
+                Surface(
+                    color = containerColor,
+                    contentColor = contentColor,
+                    modifier = modifier.fillMaxSize(),
+                ) {
+                    RenderChildrenInBox(node)
                 }
             }
         }

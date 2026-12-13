@@ -1,9 +1,10 @@
 package dev.fyre.showcase.fixtures
 
 /**
- * Runtime & Resiliency fixtures:
- * - Screen 11: Lifecycle & PWA (`/lifecycle`, `/lifecycle/cached`, `/lifecycle/uncached`, `/lifecycle/503`)
- * - Screen 12: Resiliency Lab & 200-Op Burst Benchmark (`/resiliency`)
+ * Navigation & Runtime fixtures:
+ * - Screen 14: Lifecycle & PWA (`/lifecycle`, `/lifecycle/cached`, `/lifecycle/uncached`, `/lifecycle/503`)
+ * - Screen 15: Resiliency & Diagnostics (`/resiliency`)
+ * - Screen 16: Live Burst Benchmark (`/benchmark`)
  */
 object RuntimeFixtures {
     const val LIFECYCLE_CACHED_PATH: String = "/lifecycle/cached"
@@ -227,84 +228,142 @@ object RuntimeFixtures {
         </vml>
     """.trimIndent()
 
-    // MARK: - 12. Resiliency Lab & 200-Op Burst Benchmark (/resiliency)
+    // MARK: - 15. Resiliency & Diagnostics (/resiliency)
 
-    val resiliencyAndBenchmarkVML: String = buildString {
+    val resiliencyLabVML: String = """
+        <!doctype jetpack+vml>
+        <vml>
+            <head>
+                <title>Resiliency &amp; Diagnostics</title>
+            </head>
+            <body>
+                <Column spacing="16.dp" style="fillMaxSize().verticalScroll().padding(16.dp)">
+                    <Column spacing="6.dp" style="fillMaxWidth()">
+                        <Row spacing="10.dp" verticalAlignment="CenterVertically">
+                            <Icon name="Warning" tint="#dc2626" contentDescription="Resiliency" />
+                            <Text textStyle="headlineSmall" fontWeight="Bold">Resiliency &amp; Diagnostics</Text>
+                        </Row>
+                        <Text textStyle="bodyMedium" color="#64748b">Browser-grade fault isolation powered by FyreDiagnostics. Inject malformed VML tags, casing typos, bad modifiers, or NaN/inverted sliders safely without crashing Compose.</Text>
+                    </Column>
+
+                    <ElevatedCard style="fillMaxWidth()">
+                        <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="titleMedium" fontWeight="Bold">Fault Injection Lab</Text>
+                                <Surface color="#fee2e2" shape="CircleShape">
+                                    <Text id="res-fault-count" fontFamily="Monospace" textStyle="labelSmall" fontWeight="Bold" color="#b91c1c" style="padding(horizontal = 10.dp, vertical = 4.dp)">0 faults injected</Text>
+                                </Surface>
+                            </Row>
+                            <Text textStyle="bodySmall" color="#64748b">Each trigger injects a real adversarial subtree into the sandbox below, emitting structured diagnostics while keeping surrounding controls alive.</Text>
+                            <FlowRow spacing="8.dp" verticalSpacing="8.dp">
+                                <FilledTonalButton id="btn-res-unknown-tag">Unknown Tag</FilledTonalButton>
+                                <FilledTonalButton id="btn-res-casing-typo">&lt;column&gt; Typo</FilledTonalButton>
+                                <FilledTonalButton id="btn-res-bad-modifier">Bad Modifier</FilledTonalButton>
+                                <FilledTonalButton id="btn-res-nan-slider">NaN / Inverted Slider</FilledTonalButton>
+                                <OutlinedButton id="btn-res-clear">Clear Sandbox</OutlinedButton>
+                            </FlowRow>
+                            <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">
+                                <Text textStyle="labelMedium" color="#64748b">Live Diagnostics Counter</Text>
+                                <Text id="res-diag-count" fontFamily="Monospace" textStyle="labelMedium" fontWeight="Bold" color="#dc2626">0 diagnostics captured</Text>
+                            </Row>
+                            <Surface color="#fef2f2" borderWidth="1.dp" borderColor="#fecaca" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
+                                <Column id="res-fault-stage" spacing="8.dp" style="fillMaxWidth().padding(12.dp)">
+                                    <Text id="res-stage-placeholder" textStyle="bodySmall" color="#991b1b">Sandbox clean — tap any fault injector above.</Text>
+                                </Column>
+                            </Surface>
+                        </Column>
+                    </ElevatedCard>
+
+                    <OutlinedCard style="fillMaxWidth()">
+                        <Column spacing="8.dp" style="fillMaxWidth().padding(16.dp)">
+                            <Text textStyle="labelLarge" color="#64748b">DIAGNOSTIC CODE REFERENCE</Text>
+                            <Text fontFamily="Monospace" textStyle="bodySmall">FYRE-TAG-001 · Unknown element degrades to rendering children</Text>
+                            <Text fontFamily="Monospace" textStyle="bodySmall">FYRE-TAG-002 · Casing typo (&lt;column&gt;) suggests &lt;Column&gt;</Text>
+                            <Text fontFamily="Monospace" textStyle="bodySmall">FYRE-MOD-001 · Unknown modifier skipped safely</Text>
+                            <Text fontFamily="Monospace" textStyle="bodySmall">FYRE-MOD-002 · Invalid modifier arguments isolated</Text>
+                            <Text fontFamily="Monospace" textStyle="bodySmall">FYRE-ATTR-001 · NaN / inverted Slider range normalized to 0..1</Text>
+                        </Column>
+                    </OutlinedCard>
+                </Column>
+            </body>
+        </vml>
+    """.trimIndent()
+
+    // MARK: - 16. Live Burst Benchmark (/benchmark)
+
+    val benchmarkVML: String = buildString {
         appendLine("<!doctype jetpack+vml>")
         appendLine("<vml>")
         appendLine("    <head>")
-        appendLine("        <title>Resiliency &amp; Benchmark</title>")
+        appendLine("        <title>Live Burst Benchmark</title>")
         appendLine("    </head>")
         appendLine("    <body>")
         appendLine("""        <Column spacing="16.dp" style="fillMaxSize().verticalScroll().padding(16.dp)">""")
         appendLine("""            <Column spacing="6.dp" style="fillMaxWidth()">""")
         appendLine("""                <Row spacing="10.dp" verticalAlignment="CenterVertically">""")
-        appendLine("""                    <Icon name="Warning" tint="#dc2626" contentDescription="Resiliency" />""")
-        appendLine("""                    <Text textStyle="headlineSmall" fontWeight="Bold">Resiliency Lab &amp; Benchmark</Text>""")
+        appendLine("""                    <Icon name="Bolt" tint="#d97706" contentDescription="Benchmark" />""")
+        appendLine("""                    <Text textStyle="headlineSmall" fontWeight="Bold">Live Burst Benchmark</Text>""")
         appendLine("""                </Row>""")
-        appendLine("""                <Text textStyle="bodyMedium" color="#64748b">Inject malformed VML faults safely without crashing Compose, and benchmark 200 atomic RenderOp commits with live p50 / p95 latency telemetry.</Text>""")
+        appendLine("""                <Text textStyle="bodyMedium" color="#64748b">Dispatches $BENCHMARK_OPS_PER_BURST atomic RenderOp.SetText mutations per burst across $BENCHMARK_ROW_COUNT live rows with nearest-rank p50, p95, and latest commit latency metrics.</Text>""")
         appendLine("""            </Column>""")
         appendLine()
         appendLine("""            <ElevatedCard style="fillMaxWidth()">""")
         appendLine("""                <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">""")
-        appendLine("""                    <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">""")
-        appendLine("""                        <Text textStyle="titleMedium" fontWeight="Bold">Fault Isolation Lab</Text>""")
-        appendLine("""                        <Text id="res-fault-count" fontFamily="Monospace" textStyle="labelMedium" color="#dc2626">0 faults injected</Text>""")
-        appendLine("""                    </Row>""")
-        appendLine("""                    <Text textStyle="bodySmall" color="#64748b">Each button injects a real invalid VML subtree into the sandbox below, emitting structured FyreDiagnostics while keeping surrounding UI alive.</Text>""")
         appendLine("""                    <FlowRow spacing="8.dp" verticalSpacing="8.dp">""")
-        appendLine("""                        <FilledTonalButton id="btn-res-unknown-tag">Unknown Tag</FilledTonalButton>""")
-        appendLine("""                        <FilledTonalButton id="btn-res-casing-typo">&lt;column&gt; Typo</FilledTonalButton>""")
-        appendLine("""                        <FilledTonalButton id="btn-res-bad-modifier">Bad Modifier</FilledTonalButton>""")
-        appendLine("""                        <FilledTonalButton id="btn-res-nan-slider">NaN Slider</FilledTonalButton>""")
-        appendLine("""                        <OutlinedButton id="btn-res-clear">Clear Sandbox</OutlinedButton>""")
+        appendLine("""                        <Button id="btn-bench-run" containerColor="#d97706" contentColor="#ffffff">Run 200-Op Burst</Button>""")
+        appendLine("""                        <FilledTonalButton id="btn-bench-run-5x">Run 5x (1,000 ops)</FilledTonalButton>""")
+        appendLine("""                        <OutlinedButton id="btn-bench-reset">Reset Stats</OutlinedButton>""")
         appendLine("""                    </FlowRow>""")
-        appendLine("""                    <Surface color="#fef2f2" borderWidth="1.dp" borderColor="#fecaca" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">""")
-        appendLine("""                        <Column id="res-fault-stage" spacing="8.dp" style="fillMaxWidth().padding(12.dp)">""")
-        appendLine("""                            <Text id="res-stage-placeholder" textStyle="bodySmall" color="#991b1b">Sandbox clean — tap any fault injector above.</Text>""")
-        appendLine("""                        </Column>""")
-        appendLine("""                    </Surface>""")
-        appendLine("""                </Column>""")
-        appendLine("""            </ElevatedCard>""")
-        appendLine()
-        appendLine("""            <ElevatedCard style="fillMaxWidth()">""")
-        appendLine("""                <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">""")
-        appendLine("""                    <Row horizontalArrangement="SpaceBetween" verticalAlignment="CenterVertically" style="fillMaxWidth()">""")
-        appendLine("""                        <Text textStyle="titleMedium" fontWeight="Bold">200-Op RenderCommit Burst</Text>""")
-        appendLine("""                        <Button id="btn-bench-run">Run 200-Op Burst</Button>""")
-        appendLine("""                    </Row>""")
         appendLine("""                    <Row spacing="8.dp" style="fillMaxWidth()">""")
+        appendLine("""                        <Surface color="#fffbeb" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
+        appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
+        appendLine("""                                <Text textStyle="labelSmall" color="#92400e">Latest</Text>""")
+        appendLine("""                                <Text id="bench-latest" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">-- ms</Text>""")
+        appendLine("""                            </Column>""")
+        appendLine("""                        </Surface>""")
         appendLine("""                        <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
         appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
         appendLine("""                                <Text textStyle="labelSmall" color="#64748b">p50</Text>""")
-        appendLine("""                                <Text id="bench-p50" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold">-- ms</Text>""")
+        appendLine("""                                <Text id="bench-p50" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">-- ms</Text>""")
         appendLine("""                            </Column>""")
         appendLine("""                        </Surface>""")
         appendLine("""                        <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
         appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
         appendLine("""                                <Text textStyle="labelSmall" color="#64748b">p95</Text>""")
-        appendLine("""                                <Text id="bench-p95" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold">-- ms</Text>""")
+        appendLine("""                                <Text id="bench-p95" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">-- ms</Text>""")
+        appendLine("""                            </Column>""")
+        appendLine("""                        </Surface>""")
+        appendLine("""                    </Row>""")
+        appendLine("""                    <Row spacing="8.dp" style="fillMaxWidth()">""")
+        appendLine("""                        <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
+        appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
+        appendLine("""                                <Text textStyle="labelSmall" color="#64748b">Bursts Run</Text>""")
+        appendLine("""                                <Text id="bench-bursts" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">0</Text>""")
         appendLine("""                            </Column>""")
         appendLine("""                        </Surface>""")
         appendLine("""                        <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
         appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
-        appendLine("""                                <Text textStyle="labelSmall" color="#64748b">Bursts</Text>""")
-        appendLine("""                                <Text id="bench-bursts" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold">0</Text>""")
+        appendLine("""                                <Text textStyle="labelSmall" color="#64748b">Total Ops</Text>""")
+        appendLine("""                                <Text id="bench-total-ops" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">0 ops</Text>""")
         appendLine("""                            </Column>""")
         appendLine("""                        </Surface>""")
         appendLine("""                    </Row>""")
-        appendLine("""                    <Text id="bench-summary" fontFamily="Monospace" textStyle="bodySmall" color="#475569">Idle — tap Run 200-Op Burst to dispatch $BENCHMARK_OPS_PER_BURST atomic RenderOp.SetText mutations.</Text>""")
-        appendLine("""                    <HorizontalDivider />""")
-        appendLine("""                    <Column spacing="4.dp" style="fillMaxWidth()">""")
-        for (i in 0 until BENCHMARK_ROW_COUNT) {
-            appendLine("""                        <Row horizontalArrangement="SpaceBetween" style="fillMaxWidth()">""")
-            appendLine("""                            <Text textStyle="labelMedium" color="#64748b">Slot #${i + 1}</Text>""")
-            appendLine("""                            <Text id="bench-row-$i" fontFamily="Monospace" textStyle="labelMedium">idle</Text>""")
-            appendLine("""                        </Row>""")
-        }
-        appendLine("""                    </Column>""")
+        appendLine("""                    <Text id="bench-summary" fontFamily="Monospace" textStyle="bodySmall" color="#475569">Idle — tap Run 200-Op Burst to benchmark $BENCHMARK_OPS_PER_BURST atomic RenderOp mutations.</Text>""")
         appendLine("""                </Column>""")
         appendLine("""            </ElevatedCard>""")
+        appendLine()
+        appendLine("""            <OutlinedCard style="fillMaxWidth()">""")
+        appendLine("""                <Column spacing="6.dp" style="fillMaxWidth().padding(16.dp)">""")
+        appendLine("""                    <Text textStyle="titleSmall" fontWeight="Bold">Live Diff Target Slots ($BENCHMARK_ROW_COUNT Rows)</Text>""")
+        appendLine("""                    <HorizontalDivider />""")
+        for (i in 0 until BENCHMARK_ROW_COUNT) {
+            appendLine("""                    <Row horizontalArrangement="SpaceBetween" style="fillMaxWidth()">""")
+            appendLine("""                        <Text textStyle="labelMedium" color="#64748b">Slot #${i + 1}</Text>""")
+            appendLine("""                        <Text id="bench-row-$i" fontFamily="Monospace" textStyle="labelMedium" tabularFigures="true">idle</Text>""")
+            appendLine("""                    </Row>""")
+        }
+        appendLine("""                </Column>""")
+        appendLine("""            </OutlinedCard>""")
         appendLine("""        </Column>""")
         appendLine("    </body>")
         appendLine("</vml>")

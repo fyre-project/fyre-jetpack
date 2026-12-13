@@ -22,56 +22,81 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** Default streaming HTTP fetcher for remote `@font-face` / `<FontFace>` binaries with a 16 MB cap. */
 class DefaultFyreFontFetcher : FyreFontResourceFetcher {
     override suspend fun fetchFontData(url: String, maxBytes: Int): FyreFontFetchResponse {
-        val parsed = URL(url)
-        val protocol = parsed.protocol.lowercase()
-        if (protocol != "http" && protocol != "https") {
-            throw IllegalArgumentException("Unsupported font URL scheme: $protocol")
-        }
-        val conn = (parsed.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            instanceFollowRedirects = true
-        }
-        try {
-            val status = conn.responseCode
-            if (status !in 200..299) {
-                throw IllegalStateException("HTTP $status while fetching font $url")
+        var currentUrl = url
+        var redirectsRemaining = MAX_REDIRECTS
+
+        while (true) {
+            val currentUri = URI(currentUrl)
+            val scheme = currentUri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") {
+                throw IllegalArgumentException("Unsupported font URL scheme: $scheme")
             }
-            val contentLength = conn.contentLengthLong
-            if (contentLength > maxBytes) {
-                throw IllegalStateException("Font exceeds maximum allowed size ($contentLength > $maxBytes bytes)")
+            val conn = (currentUri.toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "font/ttf, font/otf, application/octet-stream, */*")
             }
-            val out = ByteArrayOutputStream()
-            conn.inputStream.use { input ->
-                val buf = ByteArray(16 * 1024)
-                var total = 0
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    total += read
-                    if (total > maxBytes) {
-                        throw IllegalStateException("Font stream exceeded maximum allowed size ($maxBytes bytes)")
+            try {
+                val status = conn.responseCode
+                if (status in REDIRECT_STATUS_CODES) {
+                    val location = conn.getHeaderField("Location")?.trim()
+                    if (location.isNullOrEmpty()) {
+                        throw IllegalStateException("HTTP $status redirect missing Location header for $currentUrl")
                     }
-                    out.write(buf, 0, read)
+                    if (redirectsRemaining <= 0) {
+                        throw IllegalStateException("Too many HTTP redirects while fetching font $url")
+                    }
+                    redirectsRemaining -= 1
+                    currentUrl = currentUri.resolve(location).toString()
+                    continue
                 }
+                if (status !in 200..299) {
+                    throw IllegalStateException("HTTP $status while fetching font $currentUrl")
+                }
+                val contentLength = conn.contentLengthLong
+                if (contentLength > maxBytes) {
+                    throw IllegalStateException("Font exceeds maximum allowed size ($contentLength > $maxBytes bytes)")
+                }
+                val out = ByteArrayOutputStream()
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IllegalStateException("Font stream exceeded maximum allowed size ($maxBytes bytes)")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                }
+                return FyreFontFetchResponse(
+                    data = out.toByteArray(),
+                    mimeType = conn.contentType,
+                    statusCode = status,
+                    eTag = conn.getHeaderField("ETag"),
+                )
+            } finally {
+                conn.disconnect()
             }
-            return FyreFontFetchResponse(
-                data = out.toByteArray(),
-                mimeType = conn.contentType,
-                statusCode = status,
-                eTag = conn.getHeaderField("ETag"),
-            )
-        } finally {
-            conn.disconnect()
         }
+    }
+
+    companion object {
+        private const val MAX_REDIRECTS = 8
+        private const val USER_AGENT = "FyreJetpack/1.0"
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 307, 308)
     }
 }
 
@@ -90,11 +115,13 @@ class FyreFontRegistry(
         val weight: FyreFontWeight,
         val style: FyreFontStyle,
         val fontFamily: FontFamily,
+        val isBundled: Boolean,
     )
 
     private val lock = Any()
     private val entriesByFamily = HashMap<String, MutableList<FontFaceEntry>>()
     private val inFlightKeys = ConcurrentHashMap.newKeySet<String>()
+    private val clearGeneration = AtomicLong(0L)
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val defaultFetcher by lazy { DefaultFyreFontFetcher() }
 
@@ -115,32 +142,31 @@ class FyreFontRegistry(
         weight: FyreFontWeight = FyreFontWeight.REGULAR,
         style: FyreFontStyle = FyreFontStyle.NORMAL,
     ) {
-        val key = normalizeFamily(family)
-        if (key.isEmpty()) return
-        synchronized(lock) {
-            val list = entriesByFamily.getOrPut(key) { mutableListOf() }
-            list.removeAll { it.weight == weight && it.style == style }
-            list.add(FontFaceEntry(family.trim(), weight, style, fontFamily))
-        }
-        bumpRevision()
+        putEntry(family = family, fontFamily = fontFamily, weight = weight, style = style, isBundled = true)
     }
 
-    /** Registers a native Android [Typeface] directly under [family]. */
+    /** Registers a native Android [Typeface] directly under [family] as a bundled font. */
     fun registerTypeface(
         family: String,
         typeface: Typeface,
         weight: FyreFontWeight = FyreFontWeight.REGULAR,
         style: FyreFontStyle = FyreFontStyle.NORMAL,
     ) {
-        registerBundled(family, FontFamily(typeface), weight, style)
+        putEntry(family = family, fontFamily = FontFamily(typeface), weight = weight, style = style, isBundled = true)
     }
 
     /** Registers a remote or inline [FyreFontFacePayload] asynchronously. */
     fun register(payload: FyreFontFacePayload, baseURL: String? = null) {
         val data = payload.data
         if (data != null && data.isNotEmpty()) {
+            val generation = clearGeneration.get()
             scope.launch {
-                loadFromBytes(payload.descriptor, data, payload.fileExtension)
+                loadFromBytes(
+                    descriptor = payload.descriptor,
+                    data = data,
+                    fileExtension = payload.fileExtension,
+                    expectedGeneration = generation,
+                )
             }
         } else {
             register(payload.descriptor, baseURL)
@@ -154,10 +180,11 @@ class FyreFontRegistry(
         val resolvedURL = resolveURL(descriptor.sourceURL, baseURL) ?: return
         val dedupKey = "$familyKey|${descriptor.weight.numericValue}|${descriptor.style.wireValue}|$resolvedURL"
         if (!inFlightKeys.add(dedupKey)) return
+        val generation = clearGeneration.get()
 
         scope.launch {
             try {
-                loadRemote(descriptor.copy(sourceURL = resolvedURL))
+                loadRemote(descriptor.copy(sourceURL = resolvedURL), expectedGeneration = generation)
             } finally {
                 inFlightKeys.remove(dedupKey)
             }
@@ -220,6 +247,9 @@ class FyreFontRegistry(
         return synchronized(lock) { !entriesByFamily[key].isNullOrEmpty() }
     }
 
+    /** Returns true iff normalized [family] has at least one registered entry. */
+    fun isLoaded(family: String): Boolean = hasFamily(family)
+
     /** Clears in-memory registered faces (does not delete disk cache). */
     fun clearMemory() {
         synchronized(lock) {
@@ -228,13 +258,85 @@ class FyreFontRegistry(
         bumpRevision()
     }
 
-    private suspend fun loadRemote(descriptor: FyreFontFaceDescriptor): Boolean {
+    /**
+     * Clears in-memory remote font entries, deletes cached font files inside the font cache
+     * directory, clears in-flight deduplication keys, and increments [fontRevision] so `<Text>`
+     * recomposes back to its fallback immediately. Bundled font entries are preserved.
+     */
+    fun clearRemoteFonts() {
+        clearGeneration.incrementAndGet()
+        synchronized(lock) {
+            val iterator = entriesByFamily.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                entry.value.removeAll { !it.isBundled }
+                if (entry.value.isEmpty()) {
+                    iterator.remove()
+                }
+            }
+        }
+        inFlightKeys.clear()
+        clearDiskCacheFiles()
+        bumpRevision()
+    }
+
+    /**
+     * Clears all registered font entries (both bundled and remote), deletes cached font files,
+     * clears in-flight keys, and increments [fontRevision].
+     */
+    fun clearAll() {
+        clearGeneration.incrementAndGet()
+        synchronized(lock) {
+            entriesByFamily.clear()
+        }
+        inFlightKeys.clear()
+        clearDiskCacheFiles()
+        bumpRevision()
+    }
+
+    private fun putEntry(
+        family: String,
+        fontFamily: FontFamily,
+        weight: FyreFontWeight,
+        style: FyreFontStyle,
+        isBundled: Boolean,
+    ) {
+        val key = normalizeFamily(family)
+        if (key.isEmpty()) return
+        synchronized(lock) {
+            val list = entriesByFamily.getOrPut(key) { mutableListOf() }
+            list.removeAll { it.weight == weight && it.style == style }
+            list.add(FontFaceEntry(family.trim(), weight, style, fontFamily, isBundled = isBundled))
+        }
+        bumpRevision()
+    }
+
+    private fun clearDiskCacheFiles() {
+        try {
+            if (resolvedCacheDir.isDirectory) {
+                resolvedCacheDir.listFiles()?.forEach { file ->
+                    if (file.isFile) {
+                        file.delete()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private suspend fun loadRemote(
+        descriptor: FyreFontFaceDescriptor,
+        expectedGeneration: Long? = null,
+    ): Boolean {
         val url = descriptor.sourceURL ?: return false
         val ext = inferExtension(url, null)
         val cacheFile = cacheFileForKey(url, ext)
 
         // Try warm disk cache first.
         if (cacheFile.isFile && cacheFile.length() > 0L) {
+            if (expectedGeneration != null && clearGeneration.get() != expectedGeneration) {
+                return false
+            }
             if (registerFile(descriptor, cacheFile)) {
                 return true
             }
@@ -256,6 +358,10 @@ class FyreFontRegistry(
             return false
         }
 
+        if (expectedGeneration != null && clearGeneration.get() != expectedGeneration) {
+            return false
+        }
+
         if (response.data.isEmpty() || response.data.size > MAX_FONT_BYTES) {
             FyreDiagnostics.fontLoadFailure(
                 family = descriptor.family,
@@ -265,7 +371,13 @@ class FyreFontRegistry(
         }
 
         val resolvedExt = inferExtension(url, response.mimeType)
-        return loadFromBytes(descriptor, response.data, resolvedExt, cacheKeyOverride = url)
+        return loadFromBytes(
+            descriptor = descriptor,
+            data = response.data,
+            fileExtension = resolvedExt,
+            cacheKeyOverride = url,
+            expectedGeneration = expectedGeneration,
+        )
     }
 
     private fun loadFromBytes(
@@ -273,7 +385,11 @@ class FyreFontRegistry(
         data: ByteArray,
         fileExtension: String?,
         cacheKeyOverride: String? = null,
+        expectedGeneration: Long? = null,
     ): Boolean {
+        if (expectedGeneration != null && clearGeneration.get() != expectedGeneration) {
+            return false
+        }
         if (data.size > MAX_FONT_BYTES) {
             FyreDiagnostics.fontLoadFailure(
                 family = descriptor.family,
@@ -292,6 +408,13 @@ class FyreFontRegistry(
             if (!tempFile.renameTo(targetFile)) {
                 targetFile.writeBytes(data)
                 tempFile.delete()
+            }
+            if (expectedGeneration != null && clearGeneration.get() != expectedGeneration) {
+                try {
+                    targetFile.delete()
+                } catch (_: Throwable) {
+                }
+                return false
             }
             registerFile(descriptor, targetFile)
         } catch (e: Exception) {
@@ -313,7 +436,13 @@ class FyreFontRegistry(
             )
             return false
         }
-        registerTypeface(descriptor.family, typeface, descriptor.weight, descriptor.style)
+        putEntry(
+            family = descriptor.family,
+            fontFamily = FontFamily(typeface),
+            weight = descriptor.weight,
+            style = descriptor.style,
+            isBundled = false,
+        )
         return true
     }
 
@@ -396,9 +525,12 @@ class FyreFontRegistry(
 
     private fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val hexChars = "0123456789abcdef"
         val sb = StringBuilder(digest.size * 2)
         for (b in digest) {
-            sb.append(String.format("%02x", b))
+            val v = b.toInt() and 0xFF
+            sb.append(hexChars[v ushr 4])
+            sb.append(hexChars[v and 0x0F])
         }
         return sb.toString()
     }
