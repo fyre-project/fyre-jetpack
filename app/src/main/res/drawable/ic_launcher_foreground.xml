@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Layer 1 (Back): Symmetric Crimson Forge Faceted Crown -->
+    <path
+        android:pathData="M54,77.5 L40,71.25 C39,70.75 38.25,69.75 37.88,68.62 L35,57.75 C34.62,56.62 34.88,55.5 35.38,54.5 L41.5,43.75 C42.12,42.75 43.62,42.75 44.25,43.75 L54,58.75 L63.75,43.75 C64.38,42.75 65.88,42.75 66.5,43.75 L72.62,54.5 C73.12,55.5 73.38,56.62 73,57.75 L70.12,68.62 C69.75,69.75 69,70.75 68,71.25 Z"
+        android:strokeLineJoin="round"
+        android:strokeWidth="0.31">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="43.25"
+                android:startX="54"
+                android:startY="77.5"
+                android:type="linear">
+                <item android:color="#FF9E123F" android:offset="0.0" />
+                <item android:color="#FFD9264E" android:offset="0.52" />
+                <item android:color="#FFF5476B" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="54"
+                android:endY="77.5"
+                android:startX="54"
+                android:startY="43.25"
+                android:type="linear">
+                <item android:color="#7AFF8DA6" android:offset="0.0" />
+                <item android:color="#387C0B30" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft plane elevation shadow beneath Layer 2 -->
+    <path
+        android:fillColor="#261A020B"
+        android:pathData="M54,75.6 L42.75,69.47 C41.88,68.97 41.25,68.1 41,67.1 L39.5,58.85 C39.25,57.6 39.5,56.35 40.25,55.35 L48.88,43.1 L51.25,32.6 C51.5,31.35 53.12,30.98 53.88,31.98 L62.38,41.6 C63,42.35 63.5,43.23 63.75,44.23 L68.25,57.1 C68.62,58.23 68.5,59.48 68,60.6 L66.5,67.1 C66.25,68.1 65.62,68.97 64.75,69.47 Z"
+        android:strokeColor="#141A020B"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.2" />
+
+    <!-- Layer 2 (Middle): Translucent Sculpted Ember Coral Flame Plane -->
+    <path
+        android:pathData="M54,74.75 L42.75,68.62 C41.88,68.12 41.25,67.25 41,66.25 L39.5,58 C39.25,56.75 39.5,55.5 40.25,54.5 L48.88,42.25 L51.25,31.75 C51.5,30.5 53.12,30.12 53.88,31.12 L62.38,40.75 C63,41.5 63.5,42.38 63.75,43.38 L68.25,56.25 C68.62,57.38 68.5,58.62 68,59.75 L66.5,66.25 C66.25,67.25 65.62,68.12 64.75,68.62 Z"
+        android:strokeLineJoin="round"
+        android:strokeWidth="0.38">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54.75"
+                android:endY="30.75"
+                android:startX="54"
+                android:startY="74.75"
+                android:type="linear">
+                <item android:color="#EDE52E42" android:offset="0.0" />
+                <item android:color="#E8FF5A1F" android:offset="0.48" />
+                <item android:color="#F2FFA326" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="54"
+                android:endY="74.75"
+                android:startX="54"
+                android:startY="30.75"
+                android:type="linear">
+                <item android:color="#B8FFEBB8" android:offset="0.0" />
+                <item android:color="#33FF5A1F" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Layer 2 upper-left specular glass reflection -->
+    <path android:pathData="M52.5,32.25 L61.88,41.25 L54,55.5 L41.25,56.5 L49.25,42.75 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="60.75"
+                android:endY="63.25"
+                android:startX="48.25"
+                android:startY="33.25"
+                android:type="linear">
+                <item android:color="#47FFF2CC" android:offset="0.0" />
+                <item android:color="#0FFFB703" android:offset="0.45" />
+                <item android:color="#00FF5A1F" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft plane elevation shadow beneath Layer 3 -->
+    <path
+        android:fillColor="#2A1A020B"
+        android:pathData="M54,72.05 L46.62,67.17 C45.88,66.67 45.5,65.67 45.62,64.8 L46.62,58.55 C46.75,57.67 47.12,56.8 47.62,56.05 L53.75,47.8 C54.38,46.92 55.75,47.3 55.88,48.3 L57.38,54.17 L61.12,58.3 C61.88,59.05 62.25,60.17 62.12,61.3 L61.38,65.67 C61.25,66.55 60.75,67.3 60,67.8 Z"
+        android:strokeColor="#161A020B"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.1" />
+
+    <!-- Layer 3 (Front): Luminous Molten Amber Inner Spark Facet -->
+    <path
+        android:pathData="M54,71.25 L46.62,66.38 C45.88,65.88 45.5,64.88 45.62,64 L46.62,57.75 C46.75,56.88 47.12,56 47.62,55.25 L53.75,47 C54.38,46.12 55.75,46.5 55.88,47.5 L57.38,53.38 L61.12,57.5 C61.88,58.25 62.25,59.38 62.12,60.5 L61.38,64.88 C61.25,65.75 60.75,66.5 60,67 Z"
+        android:strokeLineJoin="round"
+        android:strokeWidth="0.38">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="46.5"
+                android:startX="54"
+                android:startY="71.25"
+                android:type="linear">
+                <item android:color="#FFFF7A00" android:offset="0.0" />
+                <item android:color="#FFFFB703" android:offset="0.54" />
+                <item android:color="#FFFFF2B2" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="54"
+                android:endY="71.25"
+                android:startX="54"
+                android:startY="46.5"
+                android:type="linear">
+                <item android:color="#E0FFF9DF" android:offset="0.0" />
+                <item android:color="#42FF8A00" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
