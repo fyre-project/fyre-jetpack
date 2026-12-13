@@ -3,6 +3,7 @@ package dev.fyre.bridge
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.round
 
 /** Device family targets for RFC 9110 `Accept: text/jetpack+vml; target=...` negotiation (VML 2.0 §4). */
 enum class FyreTargetPlatform(val wireValue: String) {
@@ -145,7 +146,7 @@ enum class FyreHourCycle(val wireValue: String) {
 
 /**
  * Full VML 2.0 §4 RFC 9110 platform & environment negotiation profile serialized into
- * `Accept: text/jetpack+vml; target=...; os=...; ...` (all 21 parameters).
+ * `Accept: text/jetpack+vml; target=...; os=...; ...` (all 21 parameters) via `crane-mock`.
  */
 data class FyreClientProfile(
     val target: FyreTargetPlatform = FyreTargetPlatform.ANDROID,
@@ -170,36 +171,43 @@ data class FyreClientProfile(
     val measurementSystem: FyreMeasurementSystem = FyreMeasurementSystem.US,
     val hourCycle: FyreHourCycle = FyreHourCycle.H12,
 ) {
+    internal fun toWireProfile(): CraneWireCodec.WireClientProfile = CraneWireCodec.WireClientProfile(
+        dialect = DIALECT,
+        mediaType = MEDIA_TYPE,
+        params = listOf(
+            "target" to target.wireValue,
+            "os" to sanitizeControlChars(osVersion),
+            "input" to input.wireValue,
+            "spatial" to spatial.wireValue,
+            "orientation" to orientation.wireValue,
+            "h-size" to horizontalSizeClass.wireValue,
+            "v-size" to verticalSizeClass.wireValue,
+            "scale" to formatScale(scale),
+            "gamut" to gamut.wireValue,
+            "color-scheme" to colorScheme.wireValue,
+            "contrast" to contrast.wireValue,
+            "reduced-motion" to reducedMotion.toString(),
+            "reduced-transparency" to reducedTransparency.toString(),
+            "dynamic-type" to sanitizeControlChars(dynamicType),
+            "bold-text" to boldText.toString(),
+            "locale" to sanitizeControlChars(locale),
+            "dir" to layoutDirection.wireValue,
+            "tz" to sanitizeControlChars(timeZone),
+            "calendar" to sanitizeControlChars(calendar),
+            "measure" to measurementSystem.wireValue,
+            "hour-cycle" to hourCycle.wireValue,
+        ),
+    )
+
     val acceptHeaderValue: String
         get() {
-            val parts = listOf(
-                MEDIA_TYPE,
-                "target=${target.wireValue}",
-                "os=${formatTokenOrQuoted(osVersion)}",
-                "input=${input.wireValue}",
-                "spatial=${spatial.wireValue}",
-                "orientation=${orientation.wireValue}",
-                "h-size=${horizontalSizeClass.wireValue}",
-                "v-size=${verticalSizeClass.wireValue}",
-                "scale=${formatScale(scale)}",
-                "gamut=${gamut.wireValue}",
-                "color-scheme=${colorScheme.wireValue}",
-                "contrast=${contrast.wireValue}",
-                "reduced-motion=$reducedMotion",
-                "reduced-transparency=$reducedTransparency",
-                "dynamic-type=${formatTokenOrQuoted(dynamicType)}",
-                "bold-text=$boldText",
-                "locale=${formatTokenOrQuoted(locale)}",
-                "dir=${layoutDirection.wireValue}",
-                "tz=${formatTokenOrQuoted(timeZone)}",
-                "calendar=${formatTokenOrQuoted(calendar)}",
-                "measure=${measurementSystem.wireValue}",
-                "hour-cycle=${hourCycle.wireValue}",
-            )
-            return parts.joinToString("; ")
+            val wireBytes = CraneWireCodec.encodeClientProfile(toWireProfile())
+            return NativeCraneMock.nativeAcceptFormat(wireBytes)
+                ?: error("NativeCraneMock.nativeAcceptFormat failed")
         }
 
     companion object {
+        const val DIALECT: String = "jetpack"
         const val MEDIA_TYPE: String = "text/jetpack+vml"
         const val LEGACY_MEDIA_TYPE: String = "application/jetpack+vml"
 
@@ -255,139 +263,56 @@ data class FyreClientProfile(
             else -> "accessibility3"
         }
 
-        /** Parses an RFC 9110 `Accept` header carrying `text/jetpack+vml; ...` parameters. */
+        /** Parses an RFC 9110 `Accept` header carrying `text/jetpack+vml; ...` parameters via `crane-mock`. */
         fun parse(acceptHeader: String): FyreClientProfile? {
-            val mediaRanges = splitOutsideQuotes(acceptHeader, ',')
-            for (range in mediaRanges) {
-                val segments = splitOutsideQuotes(range, ';')
-                val mediaType = segments.firstOrNull()?.trim()?.lowercase() ?: continue
-                if (mediaType != MEDIA_TYPE && mediaType != LEGACY_MEDIA_TYPE) continue
+            val wireBytes = NativeCraneMock.nativeAcceptParse(acceptHeader, DIALECT) ?: return null
+            val wire = CraneWireCodec.decodeClientProfile(wireBytes)
+            return fromWireProfile(wire)
+        }
 
-                val params = mutableMapOf<String, String>()
-                for (i in 1 until segments.size) {
-                    val seg = segments[i].trim()
-                    val eqIdx = seg.indexOf('=')
-                    if (eqIdx <= 0) continue
-                    val key = seg.substring(0, eqIdx).trim().lowercase()
-                    val rawVal = seg.substring(eqIdx + 1).trim()
-                    params[key] = unquoteRFC9110(rawVal)
-                }
-
-                val target = FyreTargetPlatform.fromWireValue(params["target"]) ?: FyreTargetPlatform.ANDROID
-                val colorScheme = when (params["color-scheme"]?.lowercase()) {
-                    "dark" -> FyreColorScheme.DARK
-                    else -> FyreColorScheme.LIGHT
-                }
-                return FyreClientProfile(
-                    target = target,
-                    osVersion = params["os"]?.takeIf { it.isNotBlank() } ?: "15.0",
-                    input = FyrePrimaryInput.fromWireValue(params["input"]) ?: target.defaultPrimaryInput,
-                    spatial = FyreSpatialMode.fromWireValue(params["spatial"])
-                        ?: if (target == FyreTargetPlatform.ANDROID_XR) FyreSpatialMode.WINDOW else FyreSpatialMode.NONE,
-                    orientation = FyreInterfaceOrientation.fromWireValue(params["orientation"])
-                        ?: FyreInterfaceOrientation.PORTRAIT,
-                    horizontalSizeClass = FyreSizeClass.fromWireValue(params["h-size"]) ?: FyreSizeClass.COMPACT,
-                    verticalSizeClass = FyreSizeClass.fromWireValue(params["v-size"]) ?: FyreSizeClass.REGULAR,
-                    scale = params["scale"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 3.0,
-                    gamut = FyreColorGamut.fromWireValue(params["gamut"]) ?: FyreColorGamut.P3,
-                    colorScheme = colorScheme,
-                    contrast = FyreContrastMode.fromWireValue(params["contrast"]) ?: FyreContrastMode.STANDARD,
-                    reducedMotion = params["reduced-motion"]?.equals("true", ignoreCase = true) == true,
-                    reducedTransparency = params["reduced-transparency"]?.equals("true", ignoreCase = true) == true,
-                    dynamicType = params["dynamic-type"]?.takeIf { it.isNotBlank() } ?: "large",
-                    boldText = params["bold-text"]?.equals("true", ignoreCase = true) == true,
-                    locale = params["locale"]?.takeIf { it.isNotBlank() } ?: "en-US",
-                    layoutDirection = FyreLayoutDirection.fromWireValue(params["dir"]) ?: FyreLayoutDirection.LTR,
-                    timeZone = params["tz"]?.takeIf { it.isNotBlank() } ?: "UTC",
-                    calendar = params["calendar"]?.takeIf { it.isNotBlank() } ?: "gregorian",
-                    measurementSystem = FyreMeasurementSystem.fromWireValue(params["measure"])
-                        ?: FyreMeasurementSystem.US,
-                    hourCycle = FyreHourCycle.fromWireValue(params["hour-cycle"]) ?: FyreHourCycle.H12,
-                )
+        internal fun fromWireProfile(wire: CraneWireCodec.WireClientProfile): FyreClientProfile {
+            val params = wire.paramsMapLower()
+            val target = FyreTargetPlatform.fromWireValue(params["target"]) ?: FyreTargetPlatform.ANDROID
+            val colorScheme = when (params["color-scheme"]?.lowercase()) {
+                "dark" -> FyreColorScheme.DARK
+                else -> FyreColorScheme.LIGHT
             }
-            return null
+            return FyreClientProfile(
+                target = target,
+                osVersion = params["os"]?.takeIf { it.isNotBlank() } ?: "15.0",
+                input = FyrePrimaryInput.fromWireValue(params["input"]) ?: target.defaultPrimaryInput,
+                spatial = FyreSpatialMode.fromWireValue(params["spatial"])
+                    ?: if (target == FyreTargetPlatform.ANDROID_XR) FyreSpatialMode.WINDOW else FyreSpatialMode.NONE,
+                orientation = FyreInterfaceOrientation.fromWireValue(params["orientation"])
+                    ?: FyreInterfaceOrientation.PORTRAIT,
+                horizontalSizeClass = FyreSizeClass.fromWireValue(params["h-size"]) ?: FyreSizeClass.COMPACT,
+                verticalSizeClass = FyreSizeClass.fromWireValue(params["v-size"]) ?: FyreSizeClass.REGULAR,
+                scale = params["scale"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 3.0,
+                gamut = FyreColorGamut.fromWireValue(params["gamut"]) ?: FyreColorGamut.P3,
+                colorScheme = colorScheme,
+                contrast = FyreContrastMode.fromWireValue(params["contrast"]) ?: FyreContrastMode.STANDARD,
+                reducedMotion = params["reduced-motion"]?.equals("true", ignoreCase = true) == true,
+                reducedTransparency = params["reduced-transparency"]?.equals("true", ignoreCase = true) == true,
+                dynamicType = params["dynamic-type"]?.takeIf { it.isNotBlank() } ?: "large",
+                boldText = params["bold-text"]?.equals("true", ignoreCase = true) == true,
+                locale = params["locale"]?.takeIf { it.isNotBlank() } ?: "en-US",
+                layoutDirection = FyreLayoutDirection.fromWireValue(params["dir"]) ?: FyreLayoutDirection.LTR,
+                timeZone = params["tz"]?.takeIf { it.isNotBlank() } ?: "UTC",
+                calendar = params["calendar"]?.takeIf { it.isNotBlank() } ?: "gregorian",
+                measurementSystem = FyreMeasurementSystem.fromWireValue(params["measure"])
+                    ?: FyreMeasurementSystem.US,
+                hourCycle = FyreHourCycle.fromWireValue(params["hour-cycle"]) ?: FyreHourCycle.H12,
+            )
         }
 
         private fun formatScale(scale: Double): String {
             if (!scale.isFinite() || scale <= 0.0) return "1"
-            val rounded = kotlin.math.round(scale * 100.0) / 100.0
+            val rounded = round(scale * 100.0) / 100.0
             val asInt = rounded.toInt()
             return if (rounded == asInt.toDouble()) asInt.toString() else rounded.toString()
         }
 
-        private fun isRFC9110Token(value: String): Boolean {
-            if (value.isEmpty()) return false
-            for (ch in value) {
-                val ok = ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
-                    ch in "!#$%&'*+-.^_`|~"
-                if (!ok) return false
-            }
-            return true
-        }
-
-        private fun formatTokenOrQuoted(raw: String): String {
-            val cleaned = raw.filter { it.code >= 0x20 && it.code != 0x7F }
-            if (isRFC9110Token(cleaned)) return cleaned
-            val escaped = buildString(cleaned.length + 2) {
-                append('"')
-                for (ch in cleaned) {
-                    if (ch == '"' || ch == '\\') append('\\')
-                    append(ch)
-                }
-                append('"')
-            }
-            return escaped
-        }
-
-        private fun unquoteRFC9110(raw: String): String {
-            if (raw.length >= 2 && raw.first() == '"' && raw.last() == '"') {
-                val inner = raw.substring(1, raw.length - 1)
-                return buildString(inner.length) {
-                    var i = 0
-                    while (i < inner.length) {
-                        if (inner[i] == '\\' && i + 1 < inner.length) {
-                            append(inner[i + 1])
-                            i += 2
-                        } else {
-                            append(inner[i])
-                            i += 1
-                        }
-                    }
-                }
-            }
-            return raw
-        }
-
-        private fun splitOutsideQuotes(input: String, delimiter: Char): List<String> {
-            val out = mutableListOf<String>()
-            val current = StringBuilder()
-            var inQuotes = false
-            var escaped = false
-            for (ch in input) {
-                if (escaped) {
-                    current.append(ch)
-                    escaped = false
-                    continue
-                }
-                if (inQuotes && ch == '\\') {
-                    current.append(ch)
-                    escaped = true
-                    continue
-                }
-                if (ch == '"') {
-                    inQuotes = !inQuotes
-                    current.append(ch)
-                    continue
-                }
-                if (!inQuotes && ch == delimiter) {
-                    out.add(current.toString())
-                    current.clear()
-                } else {
-                    current.append(ch)
-                }
-            }
-            out.add(current.toString())
-            return out
-        }
+        private fun sanitizeControlChars(raw: String): String =
+            raw.filter { it.code >= 0x20 && it.code != 0x7F }
     }
 }

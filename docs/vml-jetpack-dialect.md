@@ -1,5 +1,7 @@
 # VML Jetpack Dialect (`text/jetpack+vml`)
 
+> **Canonical Specification:** [VML 2.0 Specification (`fyre-project/vml-spec`)](https://github.com/fyre-project/vml-spec)
+
 Fyre Jetpack implements **VML 2.0** normalized under the **`jetpack`** dialect:
 
 - **Media Type:** `text/jetpack+vml` (legacy alias `application/jetpack+vml`)

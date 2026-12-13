@@ -1,6 +1,8 @@
 # VSS Jetpack Dialect (`text/jetpack+vss` & `text/vss`)
 
-Fyre Jetpack implements **VSS 1.0 Core** in `:fyre-bridge` (`LocalVSSParser` & `LocalVSSEngine`) paired with an O(1) per-statement LRU-cached Compose `ModifierParser` in `:fyre-jetpack`.
+> **Canonical Specification:** [VSS 1.0 Specification (`fyre-project/vss-spec`)](https://github.com/fyre-project/vss-spec)
+
+Fyre Jetpack implements **VSS 1.0 Core** in `:fyre-bridge` (`LocalVSSParser` & `LocalVSSEngine`, delegated via JNI to [`crane-mock`](https://github.com/fyre-project/crane-mock)) paired with an O(1) per-statement LRU-cached Compose `ModifierParser` in `:fyre-jetpack`.
 
 ## Media Types
 

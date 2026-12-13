@@ -16,7 +16,7 @@ Fyre Jetpack translates live server-driven VML trees, atomic `RenderOp` diffs, a
 
 | Module | Description |
 | --- | --- |
-| **`:fyre-bridge`** | Pure-JVM host protocol (`FyreEngineHost`), `RenderCommit` / `RenderOp` wire types, `FyreControlState`, `FyreClientProfile` (RFC 9110 `Accept: text/jetpack+vml`), `GeometrySnapshot`, `LocalVMLParser`, `LocalVSSEngine`, and `LocalVMLMockHost`. |
+| **`:fyre-bridge`** | JVM/Android host protocol (`FyreEngineHost`), `RenderCommit` / `RenderOp` wire types (`FYRE_WIRE_V1`), `FyreControlState`, `FyreClientProfile` (RFC 9110 `Accept: text/jetpack+vml`), `GeometrySnapshot`, `LocalVMLParser`, `LocalVSSEngine`, `LocalVMLMockHost`, and `ProgrammaticMockHost` backed by the shared Zig [`crane-mock`](https://github.com/fyre-project/crane-mock) engine via JNI. |
 | **`:fyre-jetpack`** | Jetpack Compose Material 3 runtime (`FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreElementRegistry`, `ModifierSyntaxParser`, LRU-cached `ModifierParser`, 4-tier `FyreLifecycleTemplateStore`, `FyreFontRegistry`, `FyreImageLoader`, rich `<Text>` Markdown/inline spans/formatters, Compose animation views, `FullScreenDialog` / `ModalBottomSheet`, and `FyreDiagnostics`). |
 | **`:fyre-showcase-kit`** | Interactive **16-screen multi-device Material 3 showcase** at full parity with `liveview-client-swiftui` (`ShowcaseRoute`, `ShowcaseController`, adaptive `ShowcaseRootView`, 10-foot `TvShowcaseRootView`, circular OLED `WearShowcaseRootView`, spatial `XrShowcaseRootView`, VML fixtures, procedural `ShowcaseImageResourceFetcher`, Google Fonts live loader, and external `/styles/tokens.vss` + `/styles/jetpack.vss` stylesheets). |
 | **`:app`** | Multi-device Android application (`MainActivity`, `dev.fyre.showcase`) supporting Phone, Tablet, Foldable, Android TV (`LEANBACK_LAUNCHER`), and Android XR with `--es route <path>` deep-link support. |
@@ -156,5 +156,12 @@ JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
 
 ## Documentation
 
+### Jetpack Dialect Guides
 - [VML Jetpack Dialect Reference](docs/vml-jetpack-dialect.md) — `text/jetpack+vml` markup, Material 3 element catalog, rich `<Text>`, animations, `ModalBottomSheet` / `FullScreenDialog`, template slots, form state, and `<head>` lifecycle templates.
 - [VSS Jetpack Dialect Reference](docs/vss-jetpack-dialect.md) — `text/jetpack+vss` & `text/vss` cascade layers, `@import`, `@media`, `@supports`, `&` nesting, `var()`, `attr()`, `reset;`, and Jetpack Compose modifiers.
+
+### Canonical Fyre Specifications & Shared Engine
+- [VML 2.0 Specification (`vml-spec`)](https://github.com/fyre-project/vml-spec) — Canonical View Markup Language 2.0 specification and RFC 9110 `Accept` negotiation grammar.
+- [VSS 1.0 Specification (`vss-spec`)](https://github.com/fyre-project/vss-spec) — Canonical View Style Sheets 1.0 Core specification (cascade layers, `@import`, `@media`, `@supports`, nesting, `var()`, `attr()`, `reset;`).
+- [Fyre Client Architecture Specification (`client-spec`)](https://github.com/fyre-project/client-spec) — Cross-platform native Fyre client protocol, lifecycle templates, and host contract.
+- [Crane Mock Engine (`crane-mock`)](https://github.com/fyre-project/crane-mock) — Shared Zig native VML/VSS/MockHost engine powering `:fyre-bridge` via JNI (`libcrane_mock.so` / `libcrane_mock.dylib`).

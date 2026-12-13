@@ -1,5 +1,7 @@
 package dev.fyre.bridge
 
+import java.io.Closeable
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -10,12 +12,10 @@ sealed class ProgrammaticMockHostException(message: String) : IllegalStateExcept
 }
 
 /**
- * Tier 1 deterministic mock implementation of [FyreEngineHost] for unit and integration tests.
- *
- * Records every incoming host call behind a [ReentrantLock] and delivers delegate callbacks
- * deterministically through a serialized FIFO queue without holding the lock during callbacks.
+ * Tier 1 deterministic mock implementation of [FyreEngineHost] for unit and integration tests,
+ * backed by the shared Zig 0.16.0 `crane-mock` native library (`HOST_MODE_PROGRAMMATIC`) via JNI.
  */
-class ProgrammaticMockHost : FyreEngineHost {
+class ProgrammaticMockHost : FyreEngineHost, Closeable {
     data class RecordedInput(
         val tabID: FyreTabID,
         val event: FyreInputEvent,
@@ -45,43 +45,22 @@ class ProgrammaticMockHost : FyreEngineHost {
         data object HostShutdown : LifecycleEvent()
     }
 
-    private sealed class DeliveryEvent {
-        abstract val tabID: FyreTabID?
-
-        data class Commit(val commit: RenderCommit) : DeliveryEvent() {
-            override val tabID: FyreTabID get() = commit.tabID
-        }
-
-        data class Navigation(val event: FyreNavigationEvent) : DeliveryEvent() {
-            override val tabID: FyreTabID get() = event.tabID
-        }
-
-        data class Dialog(val request: FyreDialogRequest) : DeliveryEvent() {
-            override val tabID: FyreTabID get() = request.tabID
-        }
-
-        data class Console(val level: FyreConsoleLevel, val message: String) : DeliveryEvent() {
-            override val tabID: FyreTabID? get() = null
-        }
-
-        data class NavigationFailure(override val tabID: FyreTabID, val failure: FyreNavigationFailure) : DeliveryEvent()
-        data class ConnectionState(override val tabID: FyreTabID, val state: FyreConnectionState) : DeliveryEvent()
-        data class FontFace(val payload: FyreFontFacePayload) : DeliveryEvent() {
-            override val tabID: FyreTabID? get() = null
-        }
+    private class DelegateState {
+        val lock = ReentrantLock()
+        var hostDelegate: FyreHostDelegate? = null
     }
 
-    private val lock = ReentrantLock()
-    private var hostDelegate: FyreHostDelegate? = null
+    private val delegateState = DelegateState()
+    private val lock: ReentrantLock get() = delegateState.lock
+    private val handleRef: AtomicLong
+    private val cleanable: NativeResourceCleaner.CleanableRef
+
     private var customImageFetcher: FyreImageResourceFetcher? = null
     private var customFontFetcher: FyreFontResourceFetcher? = null
     private var stubDevToolsInfo: FyreDevToolsInfo? = null
     private var stubDevToolsStartError: Throwable? = null
-    private var started: Boolean = false
-    private var shutDown: Boolean = false
-    private var nextTabID: FyreTabID = 1L
-    private val tabOrder = mutableListOf<FyreTabID>()
-    private val openTabSet = HashSet<FyreTabID>()
+    private var shutDownLocal: Boolean = false
+
     private val initialURLs = HashMap<FyreTabID, String>()
     private val geometrySnapshots = HashMap<FyreTabID, GeometrySnapshot>()
     private val nextSequenceByTab = HashMap<FyreTabID, Long>()
@@ -89,32 +68,94 @@ class ProgrammaticMockHost : FyreEngineHost {
     private val viewportByTab = HashMap<FyreTabID, FyreViewportMetrics>()
     private val cssEnvByTab = HashMap<FyreTabID, FyreCSSEnv>()
 
-    private val inputs = mutableListOf<RecordedInput>()
-    private val navigations = mutableListOf<RecordedNavigation>()
-    private val dialogResponsesList = mutableListOf<RecordedDialogResponse>()
     private val devToolsStarts = mutableListOf<FyreDevToolsOptions>()
     private var devToolsStops: Int = 0
     private val lifecycle = mutableListOf<LifecycleEvent>()
-    private var resyncRequests: Int = 0
-    private var layoutUpdates: Int = 0
-    private val preferencesList = mutableListOf<FyreUserPreferences>()
-    private val clientProfilesList = mutableListOf<FyreClientProfile>()
-    private val reachabilityList = mutableListOf<FyreReachabilityState>()
     private var currentDialectCapabilities: FyreDialectCapabilities? = null
     private var dialectCapabilitiesUpdates: Int = 0
-    private val memoryPressures = mutableListOf<FyreMemoryPressureLevel>()
-    private var storageFlushes: Int = 0
     private val capabilities = HashMap<String, FyreCapabilityProvider>()
+    private val recordedPrefFontScales = mutableListOf<Double>()
 
-    private val pendingDeliveries = ArrayDeque<DeliveryEvent>()
-    private var isDelivering: Boolean = false
+    // Baselines for resetRecordings() over native recorded logs.
+    private var inputsOffset: Int = 0
+    private var navsOffset: Int = 0
+    private var dialogsOffset: Int = 0
+    private var profilesOffset: Int = 0
+    private var reachabilityOffset: Int = 0
+    private var prefsOffset: Int = 0
+    private var memoryOffset: Int = 0
+    private var resyncOffset: Long = 0L
+    private var layoutOffset: Long = 0L
+    private var flushOffset: Long = 0L
+
+    init {
+        val shared = delegateState
+        val eventCallback = NativeEventCallback { kind, tabId, payload ->
+            val currentDelegate = shared.lock.withLock { shared.hostDelegate } ?: return@NativeEventCallback
+            when (kind) {
+                NativeCraneMock.EVENT_RENDER_COMMIT ->
+                    currentDelegate.hostDidEmitCommit(CraneWireCodec.decodeRenderCommit(payload))
+
+                NativeCraneMock.EVENT_NAVIGATION ->
+                    currentDelegate.hostDidEmitNavigation(CraneWireCodec.decodeNavigationEvent(payload))
+
+                NativeCraneMock.EVENT_DIALOG_REQUEST ->
+                    currentDelegate.hostDidRequestDialog(CraneWireCodec.decodeDialogRequest(payload))
+
+                NativeCraneMock.EVENT_CONSOLE -> {
+                    val (level, message) = CraneWireCodec.decodeConsoleEvent(payload)
+                    currentDelegate.hostDidEmitConsole(level, message)
+                }
+
+                NativeCraneMock.EVENT_NAVIGATION_FAILURE -> {
+                    val (failTabID, failure) = CraneWireCodec.decodeNavigationFailure(payload)
+                    currentDelegate.hostDidFailNavigation(if (failTabID != 0L) failTabID else tabId, failure)
+                }
+
+                NativeCraneMock.EVENT_CONNECTION_STATE ->
+                    currentDelegate.hostDidChangeConnectionState(tabId, CraneWireCodec.decodeConnectionState(payload))
+
+                NativeCraneMock.EVENT_FONT_FACE ->
+                    currentDelegate.hostDidDeclareFontFace(CraneWireCodec.decodeFontFacePayload(payload))
+            }
+        }
+
+        val h = NativeCraneMock.nativeHostCreate(
+            NativeCraneMock.HOST_MODE_PROGRAMMATIC,
+            FyreClientProfile.DIALECT,
+            eventCallback,
+        )
+        check(h != 0L) { "NativeCraneMock.nativeHostCreate(Programmatic) returned null handle" }
+
+        val ref = AtomicLong(h)
+        handleRef = ref
+        cleanable = NativeResourceCleaner.register(this) {
+            val nativeHandle = ref.getAndSet(0L)
+            if (nativeHandle != 0L) {
+                NativeCraneMock.nativeHostDestroy(nativeHandle)
+            }
+        }
+    }
+
+    private fun currentHandle(): Long = handleRef.get()
+
+    private fun querySummary(): CraneWireCodec.WireHostSummary? {
+        val h = currentHandle()
+        if (h == 0L) return null
+        val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_SUMMARY, 0L) ?: return null
+        return CraneWireCodec.decodeHostSummary(bytes)
+    }
+
+    override fun close() {
+        cleanable.clean()
+    }
 
     // MARK: - FyreEngineHost
 
     override var delegate: FyreHostDelegate?
-        get() = lock.withLock { hostDelegate }
+        get() = lock.withLock { delegateState.hostDelegate }
         set(value) {
-            lock.withLock { hostDelegate = value }
+            lock.withLock { delegateState.hostDelegate = value }
         }
 
     override var imageResourceFetcher: FyreImageResourceFetcher?
@@ -138,15 +179,17 @@ class ProgrammaticMockHost : FyreEngineHost {
     }
 
     override suspend fun start() {
+        val h = currentHandle()
+        if (h == 0L) return
         lock.withLock {
-            started = true
-            shutDown = false
+            shutDownLocal = false
             lifecycle.add(LifecycleEvent.HostStart)
         }
+        NativeCraneMock.nativeHostStart(h)
     }
 
     override suspend fun startDevTools(options: FyreDevToolsOptions): FyreDevToolsInfo? = lock.withLock {
-        if (shutDown) throw ProgrammaticMockHostException.HostShutDown()
+        if (shutDownLocal) throw ProgrammaticMockHostException.HostShutDown()
         devToolsStarts.add(options)
         lifecycle.add(LifecycleEvent.DevToolsStart(options))
         stubDevToolsStartError?.let { throw it }
@@ -175,12 +218,10 @@ class ProgrammaticMockHost : FyreEngineHost {
     }
 
     override suspend fun shutdown() {
+        val h = currentHandle()
         lock.withLock {
-            started = false
-            shutDown = true
+            shutDownLocal = true
             lifecycle.add(LifecycleEvent.HostShutdown)
-            tabOrder.clear()
-            openTabSet.clear()
             initialURLs.clear()
             geometrySnapshots.clear()
             nextSequenceByTab.clear()
@@ -188,192 +229,334 @@ class ProgrammaticMockHost : FyreEngineHost {
             viewportByTab.clear()
             cssEnvByTab.clear()
             capabilities.clear()
-            pendingDeliveries.clear()
+        }
+        if (h != 0L) {
+            NativeCraneMock.nativeHostShutdown(h)
         }
     }
 
-    override suspend fun createTab(initialURL: String?, geometry: GeometrySnapshot): FyreTabID = lock.withLock {
-        if (shutDown) throw ProgrammaticMockHostException.HostShutDown()
-        var candidate = if (nextTabID <= 0L) 1L else nextTabID
-        while (candidate in openTabSet) {
-            candidate = if (candidate == Long.MAX_VALUE) 1L else candidate + 1L
+    override suspend fun createTab(initialURL: String?, geometry: GeometrySnapshot): FyreTabID {
+        val h = currentHandle()
+        if (h == 0L) throw ProgrammaticMockHostException.HostShutDown()
+        val tabID = NativeCraneMock.nativeHostCreateTab(h, initialURL)
+        if (tabID == 0L) throw ProgrammaticMockHostException.HostShutDown()
+        lock.withLock {
+            if (initialURL != null) initialURLs[tabID] = initialURL
+            geometrySnapshots[tabID] = geometry
+            nextSequenceByTab[tabID] = 1L
         }
-        nextTabID = if (candidate == Long.MAX_VALUE) 1L else candidate + 1L
-        tabOrder.add(candidate)
-        openTabSet.add(candidate)
-        if (initialURL != null) initialURLs[candidate] = initialURL
-        geometrySnapshots[candidate] = geometry
-        nextSequenceByTab[candidate] = 1L
-        candidate
+        return tabID
     }
 
     override suspend fun closeTab(tabID: FyreTabID) {
+        val h = currentHandle()
         lock.withLock {
-            tabOrder.removeAll { it == tabID }
-            openTabSet.remove(tabID)
             initialURLs.remove(tabID)
             geometrySnapshots.remove(tabID)
             nextSequenceByTab.remove(tabID)
             visibilityByTab.remove(tabID)
             viewportByTab.remove(tabID)
             cssEnvByTab.remove(tabID)
-            if (pendingDeliveries.isNotEmpty()) {
-                val kept = ArrayDeque<DeliveryEvent>(pendingDeliveries.size)
-                while (pendingDeliveries.isNotEmpty()) {
-                    val item = pendingDeliveries.removeFirst()
-                    if (item.tabID != tabID) kept.addLast(item)
-                }
-                pendingDeliveries.addAll(kept)
-            }
+        }
+        if (h != 0L) {
+            NativeCraneMock.nativeHostCloseTab(h, tabID)
         }
     }
 
     override suspend fun navigate(tabID: FyreTabID, url: String) {
-        lock.withLock {
-            if (!shutDown && tabID in openTabSet) {
-                navigations.add(RecordedNavigation(tabID, NavigationAction.Navigate(url)))
-            }
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostNavigate(h, tabID, url)
     }
 
     override suspend fun reload(tabID: FyreTabID) {
-        lock.withLock {
-            if (!shutDown && tabID in openTabSet) {
-                navigations.add(RecordedNavigation(tabID, NavigationAction.Reload))
-            }
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostReload(h, tabID)
     }
 
     override suspend fun goBack(tabID: FyreTabID) {
-        lock.withLock {
-            if (!shutDown && tabID in openTabSet) {
-                navigations.add(RecordedNavigation(tabID, NavigationAction.GoBack))
-            }
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostGoHistory(h, tabID, -1L)
     }
 
     override suspend fun goForward(tabID: FyreTabID) {
-        lock.withLock {
-            if (!shutDown && tabID in openTabSet) {
-                navigations.add(RecordedNavigation(tabID, NavigationAction.GoForward))
-            }
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostGoHistory(h, tabID, 1L)
     }
 
     override suspend fun requestResync(tabID: FyreTabID) {
-        lock.withLock {
-            if (!shutDown && tabID in openTabSet) resyncRequests += 1
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostRequestResync(h, tabID)
     }
 
     override suspend fun dispatchInput(tabID: FyreTabID, event: FyreInputEvent) {
-        lock.withLock {
-            if (!shutDown && tabID in openTabSet) inputs.add(RecordedInput(tabID, event))
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostDispatchInput(h, tabID, CraneWireCodec.encodeInputEvent(event))
     }
 
     override suspend fun respondToDialog(requestID: Long, response: FyreDialogResponse) {
-        lock.withLock {
-            if (!shutDown) dialogResponsesList.add(RecordedDialogResponse(requestID, response))
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostRespondDialog(h, requestID, CraneWireCodec.encodeDialogResponse(response))
     }
 
     override suspend fun notifyLayoutUpdated(tabID: FyreTabID) {
-        lock.withLock {
-            if (!shutDown && tabID in openTabSet) layoutUpdates += 1
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostNotifyLayoutUpdated(h, tabID)
     }
 
     override suspend fun setVisibility(tabID: FyreTabID, visible: Boolean) {
+        val h = currentHandle()
+        if (h == 0L) return
         lock.withLock {
-            if (!shutDown && tabID in openTabSet) visibilityByTab[tabID] = visible
+            if (!shutDownLocal && tabID in geometrySnapshots) visibilityByTab[tabID] = visible
         }
+        NativeCraneMock.nativeHostSetVisibility(h, tabID, visible)
     }
 
     override suspend fun setViewport(tabID: FyreTabID, metrics: FyreViewportMetrics) {
+        val h = currentHandle()
+        if (h == 0L) return
         lock.withLock {
-            if (!shutDown && tabID in openTabSet) viewportByTab[tabID] = metrics
+            if (!shutDownLocal && tabID in geometrySnapshots) viewportByTab[tabID] = metrics
         }
+        NativeCraneMock.nativeHostSetViewport(
+            h,
+            tabID,
+            metrics.width,
+            metrics.height,
+            metrics.scale,
+            60.0,
+        )
     }
 
     override suspend fun setCSSEnv(tabID: FyreTabID, env: FyreCSSEnv) {
+        val h = currentHandle()
+        if (h == 0L) return
         lock.withLock {
-            if (!shutDown && tabID in openTabSet) cssEnvByTab[tabID] = env
+            if (!shutDownLocal && tabID in geometrySnapshots) cssEnvByTab[tabID] = env
         }
+        NativeCraneMock.nativeHostSetCssEnv(h, tabID, CraneWireCodec.encodeCSSEnv(env))
     }
 
     override suspend fun setPreferences(preferences: FyreUserPreferences) {
+        val h = currentHandle()
+        if (h == 0L) return
         lock.withLock {
-            if (!shutDown) preferencesList.add(preferences)
+            if (shutDownLocal) return
+            recordedPrefFontScales.add(preferences.fontScale)
         }
+        NativeCraneMock.nativeHostSetPreferences(h, CraneWireCodec.encodeUserPreferences(preferences))
     }
 
     override suspend fun setClientProfile(profile: FyreClientProfile) {
-        lock.withLock {
-            if (!shutDown) clientProfilesList.add(profile)
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostSetClientProfile(h, CraneWireCodec.encodeClientProfile(profile.toWireProfile()))
     }
 
     override suspend fun setNetworkReachability(reachability: FyreReachabilityState) {
-        lock.withLock {
-            if (!shutDown) reachabilityList.add(reachability)
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostSetNetworkReachability(h, CraneWireCodec.encodeReachability(reachability))
     }
 
     override suspend fun setDialectCapabilities(capabilities: FyreDialectCapabilities) {
+        val h = currentHandle()
+        if (h == 0L) return
         lock.withLock {
-            if (!shutDown) {
-                currentDialectCapabilities = capabilities
-                dialectCapabilitiesUpdates += 1
-            }
+            if (shutDownLocal) return
+            currentDialectCapabilities = capabilities
+            dialectCapabilitiesUpdates += 1
         }
+        val probe = capabilities.supportsModifierSignature?.let { fn ->
+            NativeSupportsProbeCallback { stmt -> fn(stmt) }
+        }
+        NativeCraneMock.nativeHostSetDialectCapabilities(
+            h,
+            CraneWireCodec.encodeDialectCapabilities(capabilities),
+            probe,
+        )
     }
 
     override suspend fun notifyMemoryPressure(level: FyreMemoryPressureLevel) {
-        lock.withLock {
-            if (!shutDown) memoryPressures.add(level)
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostNotifyMemoryPressure(h, level.ordinal)
     }
 
     override suspend fun flushStorage() {
-        lock.withLock {
-            if (!shutDown) storageFlushes += 1
-        }
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostFlushStorage(h)
     }
 
     override suspend fun registerCapability(provider: FyreCapabilityProvider) {
+        val h = currentHandle()
+        if (h == 0L) return
         lock.withLock {
-            if (!shutDown) capabilities[provider.capabilityID] = provider
+            if (shutDownLocal) return
+            capabilities[provider.capabilityID] = provider
         }
+        NativeCraneMock.nativeHostRegisterCapabilityId(h, provider.capabilityID)
     }
 
     override suspend fun unregisterCapability(id: String) {
+        val h = currentHandle()
+        if (h == 0L) return
         lock.withLock {
-            if (!shutDown) capabilities.remove(id)
+            if (shutDownLocal) return
+            capabilities.remove(id)
         }
+        NativeCraneMock.nativeHostUnregisterCapabilityId(h, id)
     }
 
     // MARK: - Recorded State Inspection
 
-    val isStarted: Boolean get() = lock.withLock { started }
-    val isShutdown: Boolean get() = lock.withLock { shutDown }
-    val recordedInputs: List<RecordedInput> get() = lock.withLock { inputs.toList() }
-    val recordedNavigations: List<RecordedNavigation> get() = lock.withLock { navigations.toList() }
-    val recordedDialogResponses: List<RecordedDialogResponse> get() = lock.withLock { dialogResponsesList.toList() }
+    val isStarted: Boolean get() = querySummary()?.isStarted == true
+    val isShutdown: Boolean get() = querySummary()?.isShutdown ?: true
+
+    val recordedInputs: List<RecordedInput>
+        get() {
+            val h = currentHandle()
+            if (h == 0L) return emptyList()
+            val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_RECORDED_INPUTS, 0L)
+                ?: return emptyList()
+            val offset = lock.withLock { inputsOffset }
+            return CraneWireCodec.decodeRecordedInputs(bytes)
+                .drop(offset)
+                .map { RecordedInput(it.first, it.second) }
+        }
+
+    val recordedNavigations: List<RecordedNavigation>
+        get() {
+            val h = currentHandle()
+            if (h == 0L) return emptyList()
+            val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_RECORDED_NAVS, 0L)
+                ?: return emptyList()
+            val offset = lock.withLock { navsOffset }
+            return CraneWireCodec.decodeRecordedNavs(bytes)
+                .drop(offset)
+                .mapNotNull { nav ->
+                    val action = when (nav.kind) {
+                        0 -> NavigationAction.Navigate(nav.url.orEmpty())
+                        1 -> NavigationAction.Reload
+                        2 -> when {
+                            nav.delta < 0L -> NavigationAction.GoBack
+                            nav.delta > 0L -> NavigationAction.GoForward
+                            else -> null
+                        }
+
+                        else -> null
+                    }
+                    action?.let { RecordedNavigation(nav.tabID, it) }
+                }
+        }
+
+    val recordedDialogResponses: List<RecordedDialogResponse>
+        get() {
+            val h = currentHandle()
+            if (h == 0L) return emptyList()
+            val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_RECORDED_DIALOGS, 0L)
+                ?: return emptyList()
+            val offset = lock.withLock { dialogsOffset }
+            return CraneWireCodec.decodeRecordedDialogs(bytes)
+                .drop(offset)
+                .map { RecordedDialogResponse(it.first, it.second) }
+        }
+
     val recordedDevToolsStarts: List<FyreDevToolsOptions> get() = lock.withLock { devToolsStarts.toList() }
     val devToolsStopCount: Int get() = lock.withLock { devToolsStops }
     val lifecycleTrace: List<LifecycleEvent> get() = lock.withLock { lifecycle.toList() }
-    val resyncRequestCount: Int get() = lock.withLock { resyncRequests }
-    val layoutUpdateCount: Int get() = lock.withLock { layoutUpdates }
-    val preferencesHistory: List<FyreUserPreferences> get() = lock.withLock { preferencesList.toList() }
-    val clientProfileHistory: List<FyreClientProfile> get() = lock.withLock { clientProfilesList.toList() }
-    val recordedReachabilityStates: List<FyreReachabilityState> get() = lock.withLock { reachabilityList.toList() }
+
+    val resyncRequestCount: Int
+        get() {
+            val total = querySummary()?.resyncRequestCount ?: 0L
+            val offset = lock.withLock { resyncOffset }
+            return (total - offset).coerceAtLeast(0L).toInt()
+        }
+
+    val layoutUpdateCount: Int
+        get() {
+            val total = querySummary()?.layoutUpdateCount ?: 0L
+            val offset = lock.withLock { layoutOffset }
+            return (total - offset).coerceAtLeast(0L).toInt()
+        }
+
+    val preferencesHistory: List<FyreUserPreferences>
+        get() {
+            val h = currentHandle()
+            if (h == 0L) return emptyList()
+            val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_RECORDED_PREFS, 0L)
+                ?: return emptyList()
+            val (offset, fontScales) = lock.withLock { prefsOffset to recordedPrefFontScales.toList() }
+            val decoded = CraneWireCodec.decodeRecordedPrefs(bytes)
+            if (offset >= decoded.size) return emptyList()
+            return List(decoded.size - offset) { rel ->
+                val idx = offset + rel
+                val base = decoded[idx]
+                val fs = fontScales.getOrElse(idx) { 1.0 }
+                if (fs == base.fontScale) base else base.copy(fontScale = fs)
+            }
+        }
+
+    val clientProfileHistory: List<FyreClientProfile>
+        get() {
+            val h = currentHandle()
+            if (h == 0L) return emptyList()
+            val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_RECORDED_PROFILES, 0L)
+                ?: return emptyList()
+            val offset = lock.withLock { profilesOffset }
+            return CraneWireCodec.decodeRecordedProfiles(bytes)
+                .drop(offset)
+                .map { FyreClientProfile.fromWireProfile(it) }
+        }
+
+    val recordedReachabilityStates: List<FyreReachabilityState>
+        get() {
+            val h = currentHandle()
+            if (h == 0L) return emptyList()
+            val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_RECORDED_REACHABILITY, 0L)
+                ?: return emptyList()
+            val offset = lock.withLock { reachabilityOffset }
+            return CraneWireCodec.decodeRecordedReachability(bytes).drop(offset)
+        }
+
     val dialectCapabilities: FyreDialectCapabilities? get() = lock.withLock { currentDialectCapabilities }
     val dialectCapabilitiesUpdateCount: Int get() = lock.withLock { dialectCapabilitiesUpdates }
-    val memoryPressureEvents: List<FyreMemoryPressureLevel> get() = lock.withLock { memoryPressures.toList() }
-    val flushStorageCount: Int get() = lock.withLock { storageFlushes }
+
+    val memoryPressureEvents: List<FyreMemoryPressureLevel>
+        get() {
+            val h = currentHandle()
+            if (h == 0L) return emptyList()
+            val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_RECORDED_MEMORY, 0L)
+                ?: return emptyList()
+            val offset = lock.withLock { memoryOffset }
+            return CraneWireCodec.decodeRecordedMemory(bytes).drop(offset)
+        }
+
+    val flushStorageCount: Int
+        get() {
+            val total = querySummary()?.flushStorageCount ?: 0L
+            val offset = lock.withLock { flushOffset }
+            return (total - offset).coerceAtLeast(0L).toInt()
+        }
+
     val registeredCapabilities: Map<String, FyreCapabilityProvider> get() = lock.withLock { capabilities.toMap() }
-    val openTabs: List<FyreTabID> get() = lock.withLock { tabOrder.toList() }
+
+    val openTabs: List<FyreTabID>
+        get() {
+            val h = currentHandle()
+            if (h == 0L) return emptyList()
+            val bytes = NativeCraneMock.nativeHostQuery(h, NativeCraneMock.QUERY_OPEN_TABS, 0L) ?: return emptyList()
+            return CraneWireCodec.decodeOpenTabs(bytes)
+        }
 
     fun initialURL(tabID: FyreTabID): String? = lock.withLock { initialURLs[tabID] }
     fun visibility(tabID: FyreTabID): Boolean? = lock.withLock { visibilityByTab[tabID] }
@@ -382,36 +565,38 @@ class ProgrammaticMockHost : FyreEngineHost {
     fun geometrySnapshot(tabID: FyreTabID): GeometrySnapshot? = lock.withLock { geometrySnapshots[tabID] }
 
     fun resetRecordings() {
+        val summary = querySummary()
         lock.withLock {
-            inputs.clear()
-            navigations.clear()
-            dialogResponsesList.clear()
+            if (summary != null) {
+                inputsOffset = summary.recordedInputsCount
+                navsOffset = summary.recordedNavsCount
+                dialogsOffset = summary.recordedDialogsCount
+                profilesOffset = summary.recordedProfilesCount
+                reachabilityOffset = summary.recordedReachabilityCount
+                prefsOffset = summary.recordedPrefsCount
+                memoryOffset = summary.recordedMemoryCount
+                resyncOffset = summary.resyncRequestCount
+                layoutOffset = summary.layoutUpdateCount
+                flushOffset = summary.flushStorageCount
+            }
             devToolsStarts.clear()
             devToolsStops = 0
             lifecycle.clear()
-            resyncRequests = 0
-            layoutUpdates = 0
-            preferencesList.clear()
-            clientProfilesList.clear()
-            reachabilityList.clear()
             dialectCapabilitiesUpdates = 0
-            memoryPressures.clear()
-            storageFlushes = 0
         }
     }
 
     // MARK: - Test Driving Helpers
 
     fun emitCommit(commit: RenderCommit) {
-        val shouldDrain = lock.withLock {
-            if (shutDown || commit.tabID !in openTabSet) {
-                false
-            } else {
+        val h = currentHandle()
+        if (h == 0L) return
+        lock.withLock {
+            if (!shutDownLocal && commit.tabID in geometrySnapshots) {
                 advanceNextSequenceLocked(commit.tabID, commit.sequence)
-                enqueueDeliveryLocked(DeliveryEvent.Commit(commit))
             }
         }
-        if (shouldDrain) drainDeliveriesLoop()
+        NativeCraneMock.nativeHostEmitCommit(h, CraneWireCodec.encodeRenderCommit(commit))
     }
 
     fun emitOps(
@@ -420,55 +605,58 @@ class ProgrammaticMockHost : FyreEngineHost {
         sequence: Long? = null,
         styleTable: List<String> = emptyList(),
     ): RenderCommit {
-        var commit = RenderCommit(tabID = tabID, sequence = 0L, ops = emptyList())
-        val shouldDrain = lock.withLock {
-            if (shutDown || tabID !in openTabSet) {
-                false
-            } else {
-                val seq = if (sequence != null) {
-                    advanceNextSequenceLocked(tabID, sequence)
-                    sequence
-                } else {
-                    val cur = nextSequenceByTab[tabID] ?: 1L
-                    val allocated = if (cur <= 0L) 1L else cur
-                    nextSequenceByTab[tabID] = if (allocated == Long.MAX_VALUE) 1L else allocated + 1L
-                    allocated
-                }
-                commit = RenderCommit(tabID = tabID, sequence = seq, ops = ops, styleTable = styleTable)
-                enqueueDeliveryLocked(DeliveryEvent.Commit(commit))
-            }
+        val h = currentHandle()
+        if (h == 0L) return RenderCommit(tabID = tabID, sequence = 0L, ops = emptyList())
+
+        if (styleTable.isEmpty()) {
+            val commitBytes = NativeCraneMock.nativeHostEmitOps(
+                h,
+                tabID,
+                CraneWireCodec.encodeOpsList(ops),
+                sequence != null,
+                sequence ?: 0L,
+            ) ?: return RenderCommit(tabID = tabID, sequence = 0L, ops = emptyList())
+            if (commitBytes.isEmpty()) return RenderCommit(tabID = tabID, sequence = 0L, ops = emptyList())
+            val commit = CraneWireCodec.decodeRenderCommit(commitBytes)
+            lock.withLock { advanceNextSequenceLocked(tabID, commit.sequence) }
+            return commit
         }
-        if (shouldDrain) drainDeliveriesLoop()
+
+        val commit = lock.withLock {
+            if (shutDownLocal || tabID !in geometrySnapshots) {
+                return RenderCommit(tabID = tabID, sequence = 0L, ops = emptyList())
+            }
+            val seq = if (sequence != null) {
+                advanceNextSequenceLocked(tabID, sequence)
+                sequence
+            } else {
+                val cur = nextSequenceByTab[tabID] ?: 1L
+                val allocated = if (cur <= 0L) 1L else cur
+                nextSequenceByTab[tabID] = if (allocated == Long.MAX_VALUE) 1L else allocated + 1L
+                allocated
+            }
+            RenderCommit(tabID = tabID, sequence = seq, ops = ops, styleTable = styleTable)
+        }
+        NativeCraneMock.nativeHostEmitCommit(h, CraneWireCodec.encodeRenderCommit(commit))
         return commit
     }
 
     fun emitNavigation(event: FyreNavigationEvent) {
-        val shouldDrain = lock.withLock {
-            if (shutDown || event.tabID !in openTabSet) {
-                false
-            } else {
-                enqueueDeliveryLocked(DeliveryEvent.Navigation(event))
-            }
-        }
-        if (shouldDrain) drainDeliveriesLoop()
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostEmitNavigation(h, CraneWireCodec.encodeNavigationEvent(event))
     }
 
     fun emitDialog(request: FyreDialogRequest) {
-        val shouldDrain = lock.withLock {
-            if (shutDown || request.tabID !in openTabSet) {
-                false
-            } else {
-                enqueueDeliveryLocked(DeliveryEvent.Dialog(request))
-            }
-        }
-        if (shouldDrain) drainDeliveriesLoop()
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostEmitDialog(h, CraneWireCodec.encodeDialogRequest(request))
     }
 
     fun emitConsole(level: FyreConsoleLevel, message: String) {
-        val shouldDrain = lock.withLock {
-            if (shutDown) false else enqueueDeliveryLocked(DeliveryEvent.Console(level, message))
-        }
-        if (shouldDrain) drainDeliveriesLoop()
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostEmitConsole(h, level.ordinal, message)
     }
 
     fun emitNavigationFailure(tabID: FyreTabID, url: String, errorDescription: String) {
@@ -484,35 +672,22 @@ class ProgrammaticMockHost : FyreEngineHost {
     }
 
     fun emitNavigationFailure(tabID: FyreTabID, failure: FyreNavigationFailure) {
-        val shouldDrain = lock.withLock {
-            if (shutDown || tabID !in openTabSet) {
-                false
-            } else {
-                enqueueDeliveryLocked(DeliveryEvent.NavigationFailure(tabID, failure))
-            }
-        }
-        if (shouldDrain) drainDeliveriesLoop()
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostEmitNavigationFailure(h, tabID, CraneWireCodec.encodeNavigationFailure(tabID, failure))
     }
 
     fun emitConnectionState(tabID: FyreTabID, state: FyreConnectionState) {
-        val shouldDrain = lock.withLock {
-            if (shutDown || tabID !in openTabSet) {
-                false
-            } else {
-                enqueueDeliveryLocked(DeliveryEvent.ConnectionState(tabID, state))
-            }
-        }
-        if (shouldDrain) drainDeliveriesLoop()
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostSimulateConnectionState(h, tabID, CraneWireCodec.encodeConnectionState(tabID, state))
     }
 
     fun emitFontFace(payload: FyreFontFacePayload) {
-        val shouldDrain = lock.withLock {
-            if (shutDown) false else enqueueDeliveryLocked(DeliveryEvent.FontFace(payload))
-        }
-        if (shouldDrain) drainDeliveriesLoop()
+        val h = currentHandle()
+        if (h == 0L) return
+        NativeCraneMock.nativeHostEmitFontFace(h, CraneWireCodec.encodeFontFacePayload(payload))
     }
-
-    // MARK: - Internal Delivery & Sequence Helpers
 
     private fun advanceNextSequenceLocked(tabID: FyreTabID, afterSequence: Long) {
         if (afterSequence == Long.MAX_VALUE) {
@@ -522,43 +697,6 @@ class ProgrammaticMockHost : FyreEngineHost {
             val existing = nextSequenceByTab[tabID]
             if (existing == null || next > existing) {
                 nextSequenceByTab[tabID] = next
-            }
-        }
-    }
-
-    private fun enqueueDeliveryLocked(event: DeliveryEvent): Boolean {
-        if (hostDelegate == null) return false
-        pendingDeliveries.addLast(event)
-        if (!isDelivering) {
-            isDelivering = true
-            return true
-        }
-        return false
-    }
-
-    private fun drainDeliveriesLoop() {
-        while (true) {
-            val next: Pair<DeliveryEvent, FyreHostDelegate?>? = lock.withLock {
-                if (pendingDeliveries.isEmpty()) {
-                    isDelivering = false
-                    null
-                } else {
-                    pendingDeliveries.removeFirst() to hostDelegate
-                }
-            }
-
-            if (next == null) return
-            val (event, currentDelegate) = next
-            if (currentDelegate == null) continue
-
-            when (event) {
-                is DeliveryEvent.Commit -> currentDelegate.hostDidEmitCommit(event.commit)
-                is DeliveryEvent.Navigation -> currentDelegate.hostDidEmitNavigation(event.event)
-                is DeliveryEvent.Dialog -> currentDelegate.hostDidRequestDialog(event.request)
-                is DeliveryEvent.Console -> currentDelegate.hostDidEmitConsole(event.level, event.message)
-                is DeliveryEvent.NavigationFailure -> currentDelegate.hostDidFailNavigation(event.tabID, event.failure)
-                is DeliveryEvent.ConnectionState -> currentDelegate.hostDidChangeConnectionState(event.tabID, event.state)
-                is DeliveryEvent.FontFace -> currentDelegate.hostDidDeclareFontFace(event.payload)
             }
         }
     }

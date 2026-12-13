@@ -1,13 +1,5 @@
 package dev.fyre.bridge
 
-import org.xml.sax.Attributes
-import org.xml.sax.InputSource
-import org.xml.sax.SAXParseException
-import org.xml.sax.helpers.DefaultHandler
-import java.io.StringReader
-import javax.xml.XMLConstants
-import javax.xml.parsers.SAXParserFactory
-
 /** Error raised by [LocalVMLParser] when a VML document cannot be parsed as valid XML. */
 sealed class LocalVMLParseException(message: String) : Exception(message) {
     class EmptyInput : LocalVMLParseException("VML input is empty.")
@@ -19,19 +11,10 @@ sealed class LocalVMLParseException(message: String) : Exception(message) {
 
 /**
  * Strict case-sensitive XML parser converting VML 2.0 (`text/jetpack+vml`) markup into a
- * [FyreSubtreeNode] document tree.
- *
- * - Rejects DTDs, `<!ENTITY`, `SYSTEM`/`PUBLIC`, and external entities (XXE-safe).
- * - Accepts a single leading safe `<!doctype jetpack+vml>` or `<!doctype vml>` preamble.
- * - Preserves exact tag and attribute casing (`Column`, `OutlinedTextField`, `fontSize`, etc.).
- * - Infers initial [FyreControlState] for built-in Jetpack Compose VML form controls.
+ * [FyreSubtreeNode] document tree by delegating parsing and DTD/XXE security validation to
+ * the shared Zig `crane-mock` engine via JNI.
  */
 object LocalVMLParser {
-    private val SAFE_DOCTYPE_REGEX = Regex(
-        pattern = """^(\uFEFF?(?:\s|<!--[\s\S]*?-->|<\?[\s\S]*?\?>)*)(<!doctype\s+(?:jetpack\+vml|vml)\s*>)""",
-        option = RegexOption.IGNORE_CASE,
-    )
-
     data class ParseResult(
         val root: FyreSubtreeNode,
         val nextNodeID: FyreNodeID,
@@ -42,322 +25,107 @@ object LocalVMLParser {
     fun parse(vml: String, startingNodeID: FyreNodeID = 1L): ParseResult {
         if (vml.isBlank()) throw LocalVMLParseException.EmptyInput()
 
-        val sanitized = sanitizePrologAndRejectDisallowedDTD(vml)
-        val docID = if (startingNodeID <= 0L) 1L else startingNodeID
-        var nextID = if (docID == Long.MAX_VALUE) 1L else docID + 1L
-        var count = 1L
+        val effectiveStart = if (startingNodeID <= 0L) 1L else startingNodeID
+        val envelopeBytes = NativeCraneMock.nativeVmlParse(
+            vmlBytes = vml.toByteArray(Charsets.UTF_8),
+            startNodeId = effectiveStart,
+            extractEnvelope = false,
+        ) ?: throw LocalVMLParseException.XmlParseError("Native VML parser returned null", 1, 1)
 
-        val factory = SAXParserFactory.newInstance().apply {
-            isNamespaceAware = false
-            isValidating = false
-            // Android's built-in Expat SAXParserFactory throws SAXNotRecognizedException on
-            // Xerces/JDK feature URIs. Enforce DTD/XXE rejection in our own prolog scanner +
-            // resolveEntity handler below, and enable parser-level features wherever supported.
-            trySetFeature(this, XMLConstants.FEATURE_SECURE_PROCESSING, true)
-            trySetFeature(this, "http://apache.org/xml/features/disallow-doctype-decl", true)
-            trySetFeature(this, "http://xml.org/sax/features/external-general-entities", false)
-            trySetFeature(this, "http://xml.org/sax/features/external-parameter-entities", false)
-            trySetFeature(this, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        val envelope = CraneWireCodec.decodeVmlParseEnvelope(envelopeBytes)
+        if (envelope.status != NativeCraneMock.STATUS_OK) {
+            val detail = if (envelope.payload.isNotEmpty()) {
+                String(envelope.payload, Charsets.UTF_8)
+            } else {
+                "Malformed XML document"
+            }
+            if (detail.equals("Empty VML document", ignoreCase = true)) {
+                throw LocalVMLParseException.EmptyInput()
+            }
+            throw LocalVMLParseException.XmlParseError(detail = detail, line = 1, column = 1)
         }
 
-        class Frame(
-            val id: FyreNodeID,
-            val kind: FyreNodeKind,
-            val tagName: String,
-            val attributes: Map<String, String>,
-            val controlState: FyreControlState,
-            val interactionStates: FyreInteractionStates,
-            val children: MutableList<FyreSubtreeNode> = mutableListOf(),
-            val textBuffer: StringBuilder = StringBuilder(),
-        )
-
-        val stack = ArrayDeque<Frame>()
-        val topLevel = mutableListOf<FyreSubtreeNode>()
-
-        fun allocateID(): FyreNodeID {
-            val allocated = if (nextID <= 0L) 1L else nextID
-            nextID = if (allocated == Long.MAX_VALUE) 1L else allocated + 1L
-            count += 1L
-            return allocated
-        }
-
-        fun flushTextIntoTop() {
-            val parent = stack.lastOrNull() ?: return
-            if (parent.textBuffer.isEmpty()) return
-            val raw = parent.textBuffer.toString()
-            parent.textBuffer.setLength(0)
-            // Drop pure indentation whitespace between block elements unless inside Text/style/script/title.
-            val preservePureWhitespace = parent.tagName == "Text" ||
-                parent.tagName == "style" ||
-                parent.tagName == "script" ||
-                parent.tagName == "title"
-            if (!preservePureWhitespace && raw.isBlank() && raw.contains('\n')) {
-                return
-            }
-            parent.children.add(
-                FyreSubtreeNode(
-                    id = allocateID(),
-                    kind = FyreNodeKind.TEXT,
-                    textValue = raw,
-                ),
-            )
-        }
-
-        val handler = object : DefaultHandler() {
-            override fun startElement(uri: String?, localName: String?, qName: String, attributes: Attributes) {
-                flushTextIntoTop()
-                val attrMap = LinkedHashMap<String, String>(attributes.length)
-                for (i in 0 until attributes.length) {
-                    attrMap[attributes.getQName(i)] = attributes.getValue(i)
-                }
-                val kind = if (qName == "template") FyreNodeKind.TEMPLATE else FyreNodeKind.ELEMENT
-                val controlState = inferControlState(qName, attrMap)
-                val interaction = inferInteractionStates(qName, attrMap, controlState)
-                stack.addLast(
-                    Frame(
-                        id = allocateID(),
-                        kind = kind,
-                        tagName = qName,
-                        attributes = attrMap,
-                        controlState = controlState,
-                        interactionStates = interaction,
-                    ),
-                )
-            }
-
-            override fun characters(ch: CharArray, start: Int, length: Int) {
-                if (length <= 0) return
-                val parent = stack.lastOrNull() ?: return
-                parent.textBuffer.append(ch, start, length)
-            }
-
-            override fun endElement(uri: String?, localName: String?, qName: String) {
-                flushTextIntoTop()
-                val frame = stack.removeLastOrNull() ?: return
-                val node = FyreSubtreeNode(
-                    id = frame.id,
-                    kind = frame.kind,
-                    tagName = frame.tagName,
-                    attributes = frame.attributes,
-                    controlState = frame.controlState,
-                    interactionStates = frame.interactionStates,
-                    children = frame.children,
-                )
-                val parent = stack.lastOrNull()
-                if (parent != null) {
-                    parent.children.add(node)
-                } else {
-                    topLevel.add(node)
-                }
-            }
-
-            override fun resolveEntity(publicId: String?, systemId: String?): InputSource {
-                throw LocalVMLParseException.XmlParseError(
-                    detail = "External entities are forbidden in VML.",
-                    line = 1,
-                    column = 1,
-                )
-            }
-
-            override fun fatalError(e: SAXParseException) {
-                throw LocalVMLParseException.XmlParseError(
-                    detail = e.message ?: "Malformed XML",
-                    line = e.lineNumber,
-                    column = e.columnNumber,
-                )
-            }
-        }
-
-        try {
-            factory.newSAXParser().parse(InputSource(StringReader(sanitized)), handler)
-        } catch (e: LocalVMLParseException) {
-            throw e
-        } catch (e: SAXParseException) {
-            throw LocalVMLParseException.XmlParseError(
-                detail = e.message ?: "Malformed XML",
-                line = e.lineNumber,
-                column = e.columnNumber,
-            )
-        } catch (e: Exception) {
-            throw LocalVMLParseException.XmlParseError(
-                detail = e.message ?: e::class.simpleName ?: "XML parse error",
-                line = 1,
-                column = 1,
-            )
-        }
-
-        if (topLevel.none { it.kind == FyreNodeKind.ELEMENT || it.kind == FyreNodeKind.TEMPLATE }) {
+        val rawRoot = CraneWireCodec.decodeSubtreeNode(envelope.payload)
+        val (normalizedRoot, nodeCount) = normalizeComposeTree(rawRoot)
+        if (normalizedRoot.children.none { it.kind == FyreNodeKind.ELEMENT || it.kind == FyreNodeKind.TEMPLATE }) {
             throw LocalVMLParseException.MissingRootElement()
         }
 
-        val root = FyreSubtreeNode(
-            id = docID,
-            kind = FyreNodeKind.DOCUMENT,
-            children = topLevel,
+        return ParseResult(
+            root = normalizedRoot,
+            nextNodeID = envelope.nextNodeId,
+            nodeCount = nodeCount,
         )
-        return ParseResult(root = root, nextNodeID = nextID, nodeCount = count)
-    }
-
-    private fun trySetFeature(factory: SAXParserFactory, name: String, value: Boolean) {
-        try {
-            factory.setFeature(name, value)
-        } catch (_: Exception) {
-            // Android's Expat SAXParserFactory does not recognize Xerces/JDK feature URIs;
-            // DTD and XXE protection is enforced directly by sanitizePrologAndRejectDisallowedDTD
-            // and DefaultHandler.resolveEntity.
-        }
     }
 
     /**
-     * Strips an optional UTF-8 BOM, strictly rejects any DTD/markup declaration (`<!DOCTYPE`,
-     * `<!ENTITY`, `<!ELEMENT`, `<!ATTLIST`, `<!NOTATION`, etc.) outside comments/PIs/CDATA,
-     * and blanks a single safe leading `<!doctype jetpack+vml>` or `<!doctype vml>` preamble
-     * with spaces (preserving newlines for accurate parse-error line numbers).
+     * Iterative post-pass stripping XML comment nodes and applying Jetpack Compose control-state
+     * and interaction-state inference (e.g. `valueRange`, `enabled="false"`, Compose form controls).
      */
-    private fun sanitizePrologAndRejectDisallowedDTD(vml: String): String {
-        val withoutBom = if (vml.startsWith("\uFEFF")) vml.substring(1) else vml
-        val n = withoutBom.length
-        var i = 0
-        var line = 1
-        var col = 1
-        var inProlog = true
-        var safeDoctypeRange: IntRange? = null
+    internal fun normalizeComposeTree(root: FyreSubtreeNode): Pair<FyreSubtreeNode, Long> {
+        val stack = ArrayDeque<Pair<FyreSubtreeNode, Boolean>>()
+        val built = ArrayList<FyreSubtreeNode>()
+        var count = 0L
+        stack.addLast(root to false)
 
-        while (i < n) {
-            val ch = withoutBom[i]
-            if (ch == '<') {
-                // Processing instruction: <? ... ?>
-                if (i + 1 < n && withoutBom[i + 1] == '?') {
-                    val startLine = line
-                    val startCol = col
-                    i += 2
-                    col += 2
-                    var closed = false
-                    while (i < n) {
-                        if (withoutBom[i] == '?' && i + 1 < n && withoutBom[i + 1] == '>') {
-                            i += 2
-                            col += 2
-                            closed = true
-                            break
-                        }
-                        if (withoutBom[i] == '\n') {
-                            line += 1
-                            col = 1
-                        } else {
-                            col += 1
-                        }
-                        i += 1
-                    }
-                    if (!closed) {
-                        throw LocalVMLParseException.XmlParseError("Unterminated XML processing instruction.", startLine, startCol)
-                    }
-                    continue
+        while (stack.isNotEmpty()) {
+            val (node, expanded) = stack.removeLast()
+            if (!expanded) {
+                val filteredChildren = node.children.filter { it.kind != FyreNodeKind.COMMENT }
+                stack.addLast(node.copy(children = filteredChildren) to true)
+                for (i in filteredChildren.lastIndex downTo 0) {
+                    stack.addLast(filteredChildren[i] to false)
                 }
-                // Comment: <!-- ... -->
-                if (withoutBom.startsWith("<!--", i)) {
-                    val startLine = line
-                    val startCol = col
-                    i += 4
-                    col += 4
-                    var closed = false
-                    while (i < n) {
-                        if (withoutBom.startsWith("-->", i)) {
-                            i += 3
-                            col += 3
-                            closed = true
-                            break
-                        }
-                        if (withoutBom[i] == '\n') {
-                            line += 1
-                            col = 1
-                        } else {
-                            col += 1
-                        }
-                        i += 1
-                    }
-                    if (!closed) {
-                        throw LocalVMLParseException.XmlParseError("Unterminated XML comment.", startLine, startCol)
-                    }
-                    continue
+            } else {
+                val childCount = node.children.size
+                val rebuiltChildren = if (childCount == 0) {
+                    emptyList()
+                } else {
+                    val start = built.size - childCount
+                    val list = ArrayList<FyreSubtreeNode>(childCount)
+                    for (i in start until built.size) list.add(built[i])
+                    repeat(childCount) { built.removeAt(built.lastIndex) }
+                    list
                 }
-                // CDATA section: <![CDATA[ ... ]]>
-                if (withoutBom.startsWith("<![CDATA[", i)) {
-                    val startLine = line
-                    val startCol = col
-                    i += 9
-                    col += 9
-                    var closed = false
-                    while (i < n) {
-                        if (withoutBom.startsWith("]]>", i)) {
-                            i += 3
-                            col += 3
-                            closed = true
-                            break
-                        }
-                        if (withoutBom[i] == '\n') {
-                            line += 1
-                            col = 1
-                        } else {
-                            col += 1
-                        }
-                        i += 1
+
+                val finalNode = if (node.kind == FyreNodeKind.ELEMENT || node.kind == FyreNodeKind.TEMPLATE) {
+                    val inferredControl = inferControlState(node.tagName, node.attributes)
+                    val controlState = if (inferredControl != FyreControlState.None) {
+                        inferredControl
+                    } else {
+                        node.controlState
                     }
-                    if (!closed) {
-                        throw LocalVMLParseException.XmlParseError("Unterminated CDATA section.", startLine, startCol)
-                    }
-                    continue
-                }
-                // Any <! declaration (DOCTYPE, ENTITY, ELEMENT, ATTLIST, NOTATION, ...)
-                if (i + 1 < n && withoutBom[i + 1] == '!') {
-                    if (inProlog && safeDoctypeRange == null) {
-                        val match = SAFE_DOCTYPE_REGEX.find(withoutBom.substring(i))
-                        if (match != null && match.groups[1]?.value.isNullOrEmpty()) {
-                            val group = match.groups[2]
-                            if (group != null) {
-                                val startIdx = i + group.range.first
-                                val endIdx = i + group.range.last
-                                safeDoctypeRange = startIdx..endIdx
-                                for (k in startIdx..endIdx) {
-                                    if (withoutBom[k] == '\n') {
-                                        line += 1
-                                        col = 1
-                                    } else {
-                                        col += 1
-                                    }
-                                }
-                                i = endIdx + 1
-                                continue
-                            }
-                        }
-                    }
-                    throw LocalVMLParseException.XmlParseError(
-                        detail = "Disallowed XML DTD or markup declaration in VML.",
-                        line = line,
-                        column = col,
+                    val interaction = node.interactionStates +
+                        inferInteractionStates(node.tagName, node.attributes, controlState)
+                    FyreSubtreeNode(
+                        id = node.id,
+                        kind = node.kind,
+                        tagName = node.tagName,
+                        textValue = node.textValue,
+                        attributes = node.attributes,
+                        controlState = controlState,
+                        interactionStates = interaction,
+                        resolvedStyleStatements = node.resolvedStyleStatements,
+                        children = rebuiltChildren,
+                    )
+                } else {
+                    FyreSubtreeNode(
+                        id = node.id,
+                        kind = node.kind,
+                        tagName = node.tagName,
+                        textValue = node.textValue,
+                        attributes = node.attributes,
+                        controlState = node.controlState,
+                        interactionStates = node.interactionStates,
+                        resolvedStyleStatements = node.resolvedStyleStatements,
+                        children = rebuiltChildren,
                     )
                 }
-                // Opening element tag marks end of XML prolog.
-                if (i + 1 < n && withoutBom[i + 1] != '/') {
-                    inProlog = false
-                }
-            }
-            if (ch == '\n') {
-                line += 1
-                col = 1
-            } else {
-                col += 1
-            }
-            i += 1
-        }
-
-        val range = safeDoctypeRange ?: return withoutBom
-        val replacement = buildString(range.last - range.first + 1) {
-            for (k in range) {
-                val c = withoutBom[k]
-                append(if (c == '\n' || c == '\r') c else ' ')
+                count += 1L
+                built.add(finalNode)
             }
         }
-        return withoutBom.replaceRange(range, replacement)
+        return (built.lastOrNull() ?: root) to count
     }
 
     fun boolAttributeValue(raw: String?): Boolean {
@@ -472,81 +240,12 @@ object LocalVMLParser {
     }
 }
 
-/** Iterative deterministic XML serializer for [FyreSubtreeNode] trees (safe on 2,000+ depth). */
+/** Iterative deterministic XML serializer delegating to Zig `crane-mock` (`nativeVmlSerialize`). */
 object LocalVMLSerializer {
-    private sealed class Work {
-        data class Open(val node: FyreSubtreeNode) : Work()
-        data class Close(val tagName: String) : Work()
-    }
-
     fun serialize(node: FyreSubtreeNode): String {
-        val sb = StringBuilder()
-        val stack = ArrayDeque<Work>()
-        if (node.kind == FyreNodeKind.DOCUMENT || node.kind == FyreNodeKind.DOCUMENT_FRAGMENT) {
-            for (i in node.children.lastIndex downTo 0) {
-                stack.addLast(Work.Open(node.children[i]))
-            }
-        } else {
-            stack.addLast(Work.Open(node))
-        }
-
-        while (stack.isNotEmpty()) {
-            when (val work = stack.removeLast()) {
-                is Work.Close -> sb.append("</").append(work.tagName).append('>')
-                is Work.Open -> {
-                    val cur = work.node
-                    when (cur.kind) {
-                        FyreNodeKind.TEXT -> sb.append(escapeText(cur.textValue))
-                        FyreNodeKind.COMMENT, FyreNodeKind.DOCUMENT_TYPE -> Unit
-                        FyreNodeKind.DOCUMENT, FyreNodeKind.DOCUMENT_FRAGMENT -> {
-                            for (i in cur.children.lastIndex downTo 0) {
-                                stack.addLast(Work.Open(cur.children[i]))
-                            }
-                        }
-
-                        FyreNodeKind.ELEMENT, FyreNodeKind.TEMPLATE -> {
-                            val tag = cur.tagName.ifEmpty { "template" }
-                            sb.append('<').append(tag)
-                            for ((k, v) in cur.attributes.toSortedMap()) {
-                                sb.append(' ').append(k).append("=\"").append(escapeAttribute(v)).append('"')
-                            }
-                            if (cur.children.isEmpty()) {
-                                sb.append("/>")
-                            } else {
-                                sb.append('>')
-                                stack.addLast(Work.Close(tag))
-                                for (i in cur.children.lastIndex downTo 0) {
-                                    stack.addLast(Work.Open(cur.children[i]))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return sb.toString()
-    }
-
-    private fun escapeText(raw: String): String = buildString(raw.length) {
-        for (ch in raw) {
-            when (ch) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                else -> append(ch)
-            }
-        }
-    }
-
-    private fun escapeAttribute(raw: String): String = buildString(raw.length) {
-        for (ch in raw) {
-            when (ch) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                else -> append(ch)
-            }
-        }
+        val wireBytes = CraneWireCodec.encodeSubtreeNode(node)
+        val outBytes = NativeCraneMock.nativeVmlSerialize(wireBytes)
+            ?: error("NativeCraneMock.nativeVmlSerialize failed")
+        return String(outBytes, Charsets.UTF_8)
     }
 }

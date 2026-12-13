@@ -1,5 +1,10 @@
 package dev.fyre.bridge
 
+import java.io.Closeable
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -44,15 +49,30 @@ data class FyreScrollMetrics(
 )
 
 /**
- * Thread-safe layout geometry snapshot shared between Jetpack Compose (`onGloballyPositioned`)
- * and Crane's layout vtable without hopping onto the main thread.
+ * Thread-safe layout geometry snapshot backed by the native Zig `crane-mock` geometry engine.
+ *
+ * Shared between Jetpack Compose (`onGloballyPositioned`) and the engine layout backchannel
+ * without hopping onto the main thread. Implements [Closeable] for deterministic teardown and
+ * registers a phantom-reference cleaner fallback so native memory is always reclaimed.
  */
-class GeometrySnapshot {
-    private val lock = ReentrantReadWriteLock()
-    private val layoutBoxes = HashMap<FyreNodeID, FyreLayoutBox>()
-    private val scrollMetrics = HashMap<FyreNodeID, FyreScrollMetrics>()
-    private val renderedTexts = HashMap<FyreNodeID, String>()
-    private var viewportMetrics: FyreViewportMetrics = FyreViewportMetrics(0.0, 0.0, 1.0)
+class GeometrySnapshot : Closeable {
+    private val lifecycleLock = ReentrantReadWriteLock()
+    private val handleHolder = AtomicLong(
+        NativeCraneMock.nativeGeometryCreate().also { h ->
+            check(h != 0L) { "Failed to create native crane-mock GeometrySnapshot" }
+        },
+    )
+    private val cleanable = NativeResourceCleaner.register(this, destroyAction(handleHolder))
+
+    // Lightweight metadata not exposed in the 32-byte native rect query, plus text set before first layout.
+    private val zOrders = ConcurrentHashMap<FyreNodeID, Int>()
+    private val pendingRenderedTexts = ConcurrentHashMap<FyreNodeID, String>()
+
+    val trackedNodeCount: Int
+        get() = lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) 0 else NativeCraneMock.nativeGeometryTrackedCount(h).toInt()
+        }
 
     fun updateLayoutBox(
         nodeID: FyreNodeID,
@@ -63,25 +83,63 @@ class GeometrySnapshot {
         if (!frame.x.isFinite() || !frame.y.isFinite() || !frame.width.isFinite() || !frame.height.isFinite()) {
             return
         }
-        val clamped = FyreRect(
-            x = frame.x,
-            y = frame.y,
-            width = maxOf(0.0, frame.width),
-            height = maxOf(0.0, frame.height),
-        )
-        lock.write {
-            layoutBoxes[nodeID] = FyreLayoutBox(
-                nodeID = nodeID,
-                frame = clamped,
+        val clampedW = maxOf(0.0, frame.width)
+        val clampedH = maxOf(0.0, frame.height)
+        lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) return
+            val existingText = pendingRenderedTexts.remove(nodeID)
+                ?: NativeCraneMock.nativeGeometryGetRenderedText(h, nodeID)
+            zOrders[nodeID] = zOrder
+            NativeCraneMock.nativeGeometryUpdateNode(
+                handle = h,
+                nodeId = nodeID,
+                x = frame.x,
+                y = frame.y,
+                width = clampedW,
+                height = clampedH,
                 isRendered = isRendered,
-                zOrder = zOrder,
+                zOrder = zOrder.toLong(),
+                hasScroll = false,
+                offsetX = 0.0,
+                offsetY = 0.0,
+                contentWidth = 0.0,
+                contentHeight = 0.0,
+                viewportWidth = 0.0,
+                viewportHeight = 0.0,
+                renderedText = existingText,
             )
         }
     }
 
-    fun layoutBox(nodeID: FyreNodeID): FyreLayoutBox? = lock.read { layoutBoxes[nodeID] }
+    fun layoutBox(nodeID: FyreNodeID): FyreLayoutBox? = lifecycleLock.read {
+        val h = handleHolder.get()
+        if (h == 0L) return null
+        val bytes = NativeCraneMock.nativeGeometryGetLayoutBox(h, nodeID) ?: return null
+        if (bytes.size < 32) return null
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val rect = FyreRect(
+            x = bb.double,
+            y = bb.double,
+            width = bb.double,
+            height = bb.double,
+        )
+        val rendered = NativeCraneMock.nativeGeometryIsRendered(h, nodeID)
+        FyreLayoutBox(
+            nodeID = nodeID,
+            frame = rect,
+            isRendered = rendered,
+            zOrder = zOrders[nodeID] ?: 0,
+        )
+    }
 
-    fun allLayoutBoxes(): Map<FyreNodeID, FyreLayoutBox> = lock.read { layoutBoxes.toMap() }
+    fun allLayoutBoxes(): Map<FyreNodeID, FyreLayoutBox> {
+        val out = HashMap<FyreNodeID, FyreLayoutBox>()
+        for (nodeID in zOrders.keys) {
+            layoutBox(nodeID)?.let { out[nodeID] = it }
+        }
+        return out
+    }
 
     fun updateScrollMetrics(nodeID: FyreNodeID, metrics: FyreScrollMetrics) {
         if (!metrics.scrollX.isFinite() || !metrics.scrollY.isFinite() ||
@@ -90,83 +148,168 @@ class GeometrySnapshot {
         ) {
             return
         }
-        val sanitized = FyreScrollMetrics(
-            scrollX = maxOf(0.0, metrics.scrollX),
-            scrollY = maxOf(0.0, metrics.scrollY),
-            contentWidth = maxOf(0.0, metrics.contentWidth),
-            contentHeight = maxOf(0.0, metrics.contentHeight),
-            viewportWidth = maxOf(0.0, metrics.viewportWidth),
-            viewportHeight = maxOf(0.0, metrics.viewportHeight),
-        )
-        lock.write { scrollMetrics[nodeID] = sanitized }
-    }
-
-    fun scrollMetrics(nodeID: FyreNodeID): FyreScrollMetrics? = lock.read { scrollMetrics[nodeID] }
-
-    fun updateRenderedText(nodeID: FyreNodeID, text: String?) {
-        lock.write {
-            if (text == null) renderedTexts.remove(nodeID) else renderedTexts[nodeID] = text
+        lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) return
+            NativeCraneMock.nativeGeometryUpdateScroll(
+                handle = h,
+                nodeId = nodeID,
+                offsetX = maxOf(0.0, metrics.scrollX),
+                offsetY = maxOf(0.0, metrics.scrollY),
+                contentWidth = maxOf(0.0, metrics.contentWidth),
+                contentHeight = maxOf(0.0, metrics.contentHeight),
+                viewportWidth = maxOf(0.0, metrics.viewportWidth),
+                viewportHeight = maxOf(0.0, metrics.viewportHeight),
+            )
         }
     }
 
-    fun renderedText(nodeID: FyreNodeID): String? = lock.read { renderedTexts[nodeID] }
+    fun scrollMetrics(nodeID: FyreNodeID): FyreScrollMetrics? = lifecycleLock.read {
+        val h = handleHolder.get()
+        if (h == 0L) return null
+        val bytes = NativeCraneMock.nativeGeometryGetScroll(h, nodeID) ?: return null
+        if (bytes.size < 48) return null
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        FyreScrollMetrics(
+            scrollX = bb.double,
+            scrollY = bb.double,
+            contentWidth = bb.double,
+            contentHeight = bb.double,
+            viewportWidth = bb.double,
+            viewportHeight = bb.double,
+        )
+    }
+
+    fun updateRenderedText(nodeID: FyreNodeID, text: String?) {
+        lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) return
+            val existingRectBytes = NativeCraneMock.nativeGeometryGetLayoutBox(h, nodeID)
+            if (existingRectBytes != null && existingRectBytes.size >= 32) {
+                pendingRenderedTexts.remove(nodeID)
+                val bb = ByteBuffer.wrap(existingRectBytes).order(ByteOrder.LITTLE_ENDIAN)
+                val x = bb.double
+                val y = bb.double
+                val width = bb.double
+                val height = bb.double
+                val rendered = NativeCraneMock.nativeGeometryIsRendered(h, nodeID)
+                val z = (zOrders[nodeID] ?: 0).toLong()
+                NativeCraneMock.nativeGeometryUpdateNode(
+                    handle = h,
+                    nodeId = nodeID,
+                    x = x,
+                    y = y,
+                    width = width,
+                    height = height,
+                    isRendered = rendered,
+                    zOrder = z,
+                    hasScroll = false,
+                    offsetX = 0.0,
+                    offsetY = 0.0,
+                    contentWidth = 0.0,
+                    contentHeight = 0.0,
+                    viewportWidth = 0.0,
+                    viewportHeight = 0.0,
+                    renderedText = text,
+                )
+            } else if (text == null) {
+                pendingRenderedTexts.remove(nodeID)
+            } else {
+                pendingRenderedTexts[nodeID] = text
+            }
+        }
+    }
+
+    fun renderedText(nodeID: FyreNodeID): String? = lifecycleLock.read {
+        val h = handleHolder.get()
+        if (h == 0L) return null
+        NativeCraneMock.nativeGeometryGetRenderedText(h, nodeID) ?: pendingRenderedTexts[nodeID]
+    }
 
     fun updateViewport(metrics: FyreViewportMetrics) {
         if (!metrics.width.isFinite() || !metrics.height.isFinite() || !metrics.scale.isFinite()) return
-        val sanitized = FyreViewportMetrics(
-            width = maxOf(0.0, metrics.width),
-            height = maxOf(0.0, metrics.height),
-            scale = if (metrics.scale > 0.0) metrics.scale else 1.0,
-        )
-        lock.write { viewportMetrics = sanitized }
+        val sanitizedWidth = maxOf(0.0, metrics.width)
+        val sanitizedHeight = maxOf(0.0, metrics.height)
+        val sanitizedScale = if (metrics.scale > 0.0) metrics.scale else 1.0
+        lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) return
+            NativeCraneMock.nativeGeometryUpdateViewport(h, sanitizedWidth, sanitizedHeight, sanitizedScale, 60.0)
+        }
     }
 
-    fun viewport(): FyreViewportMetrics = lock.read { viewportMetrics }
+    fun viewport(): FyreViewportMetrics = lifecycleLock.read {
+        val h = handleHolder.get()
+        if (h == 0L) return FyreViewportMetrics(0.0, 0.0, 1.0)
+        val bytes = NativeCraneMock.nativeGeometryGetViewport(h)
+            ?: return FyreViewportMetrics(0.0, 0.0, 1.0)
+        if (bytes.size < 32) return FyreViewportMetrics(0.0, 0.0, 1.0)
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        FyreViewportMetrics(
+            width = bb.double,
+            height = bb.double,
+            scale = bb.double,
+        )
+    }
 
     fun removeNode(nodeID: FyreNodeID) {
-        lock.write {
-            layoutBoxes.remove(nodeID)
-            scrollMetrics.remove(nodeID)
-            renderedTexts.remove(nodeID)
+        lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) return
+            zOrders.remove(nodeID)
+            pendingRenderedTexts.remove(nodeID)
+            NativeCraneMock.nativeGeometryRemoveNode(h, nodeID)
         }
     }
 
     fun removeNodes(nodeIDs: Collection<FyreNodeID>) {
         if (nodeIDs.isEmpty()) return
-        lock.write {
+        lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) return
             for (id in nodeIDs) {
-                layoutBoxes.remove(id)
-                scrollMetrics.remove(id)
-                renderedTexts.remove(id)
+                zOrders.remove(id)
+                pendingRenderedTexts.remove(id)
+                NativeCraneMock.nativeGeometryRemoveNode(h, id)
             }
         }
     }
 
     fun reset() {
-        lock.write {
-            layoutBoxes.clear()
-            scrollMetrics.clear()
-            renderedTexts.clear()
+        lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) return
+            zOrders.clear()
+            pendingRenderedTexts.clear()
+            NativeCraneMock.nativeGeometryReset(h)
         }
     }
 
     /** Returns the highest-zOrder rendered node whose layout box contains ([x], [y]). */
     fun hitTest(x: Double, y: Double): FyreNodeID? {
         if (!x.isFinite() || !y.isFinite()) return null
-        return lock.read {
-            var winner: FyreLayoutBox? = null
-            for (box in layoutBoxes.values) {
-                if (!box.isRendered) continue
-                if (!box.frame.contains(x, y)) continue
-                val current = winner
-                if (current == null ||
-                    box.zOrder > current.zOrder ||
-                    (box.zOrder == current.zOrder && box.nodeID > current.nodeID)
-                ) {
-                    winner = box
-                }
+        return lifecycleLock.read {
+            val h = handleHolder.get()
+            if (h == 0L) return null
+            val hit = NativeCraneMock.nativeGeometryHitTest(h, x, y)
+            if (hit == 0L) null else hit
+        }
+    }
+
+    override fun close() {
+        lifecycleLock.write {
+            zOrders.clear()
+            pendingRenderedTexts.clear()
+            cleanable.clean()
+        }
+    }
+
+    companion object {
+        private fun destroyAction(holder: AtomicLong): () -> Unit = {
+            val h = holder.getAndSet(0L)
+            if (h != 0L) {
+                NativeCraneMock.nativeGeometryDestroy(h)
             }
-            winner?.nodeID
         }
     }
 }

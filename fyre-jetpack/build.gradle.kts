@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.compose)
@@ -28,6 +30,25 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all { test ->
+                val osName = System.getProperty("os.name").lowercase()
+                val osArch = System.getProperty("os.arch").lowercase()
+                val platform = when {
+                    osName.contains("mac") || osName.contains("darwin") -> "macos-arm64"
+                    osArch.contains("aarch64") || osArch.contains("arm64") -> "linux-aarch64"
+                    else -> "linux-x86_64"
+                }
+                val nativeDir = rootProject.file("fyre-bridge/src/main/resources/native/$platform")
+                if (nativeDir.isDirectory) {
+                    val existing = System.getProperty("java.library.path").orEmpty()
+                    val combined = if (existing.isNotEmpty()) {
+                        "${nativeDir.absolutePath}${File.pathSeparator}$existing"
+                    } else {
+                        nativeDir.absolutePath
+                    }
+                    test.systemProperty("java.library.path", combined)
+                }
+            }
         }
     }
 }
