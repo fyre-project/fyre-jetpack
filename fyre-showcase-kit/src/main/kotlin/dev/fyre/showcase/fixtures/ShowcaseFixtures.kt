@@ -194,6 +194,7 @@ object ShowcaseFixtures {
         }
 
         host.registerRoute(ShowcaseRoute.LIFECYCLE_AND_PWA.path, RuntimeFixtures.lifecycleAndPWAVML)
+        host.registerOfflineCachedRoute(ShowcaseRoute.LIFECYCLE_AND_PWA.path, RuntimeFixtures.lifecycleAndPWAVML)
         host.registerRoute(ShowcaseRoute.RESILIENCY_LAB.path, RuntimeFixtures.resiliencyLabVML)
         host.registerRoute(ShowcaseRoute.BENCHMARK.path, RuntimeFixtures.benchmarkVML)
 

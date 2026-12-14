@@ -1,8 +1,10 @@
 package dev.fyre.jetpack.views
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -40,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFloatingActionButton
 import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ModalBottomSheet
@@ -71,6 +74,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -80,7 +85,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.fyre.bridge.FyreControlState
+import dev.fyre.bridge.FyreScrollAnchor
 import dev.fyre.bridge.FyreScrollMetrics
+import dev.fyre.jetpack.core.ApplyResolvedTextStyle
 import dev.fyre.jetpack.core.FyreDiagnostics
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.FyreScrollCommand
@@ -176,16 +183,16 @@ object LayoutViews {
             RenderScrollView(node = node, modifier = modifier)
         }
 
-        registry.registerElement("NavigationLink") { node, modifier, _ ->
-            RenderNavigationLink(node = node, modifier = modifier)
+        registry.registerElement("NavigationLink") { node, modifier, resolvedStyle ->
+            RenderNavigationLink(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
         }
 
-        registry.registerElement("DisclosureGroup") { node, modifier, _ ->
-            RenderDisclosureGroup(node = node, modifier = modifier)
+        registry.registerElement("DisclosureGroup") { node, modifier, resolvedStyle ->
+            RenderDisclosureGroup(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
         }
 
-        registry.registerElement("ContentUnavailableView") { node, modifier, _ ->
-            RenderContentUnavailableView(node = node, modifier = modifier)
+        registry.registerElement("ContentUnavailableView") { node, modifier, resolvedStyle ->
+            RenderContentUnavailableView(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
         }
 
         registry.registerElement("Spacer") { node, modifier, _ ->
@@ -258,7 +265,7 @@ object LayoutViews {
                 ?: MaterialTheme.colorScheme.surface
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
+                ?: resolveContrastContentColor(containerColor)
             val shape = resolvedStyle.shape
                 ?: parseShapeString(node.attributeValue("shape"))
                 ?: MaterialTheme.shapes.medium
@@ -291,15 +298,17 @@ object LayoutViews {
         registry.registerElement("Card") { node, modifier, resolvedStyle ->
             val containerColor = resolvedStyle.containerColor
                 ?: parseColorString(node.attributeValue("containerColor") ?: node.attributeValue("color"))
-            val contentColor = resolvedStyle.contentColor
+            val explicitContentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
+            val effectiveContentColor = explicitContentColor
+                ?: containerColor?.let { resolveContrastContentColor(it) }
             val shape = resolvedStyle.shape
                 ?: parseShapeString(node.attributeValue("shape"))
                 ?: CardDefaults.shape
-            val colors = if (containerColor != null || contentColor != null) {
+            val colors = if (containerColor != null || effectiveContentColor != null) {
                 CardDefaults.cardColors(
                     containerColor = containerColor ?: Color.Unspecified,
-                    contentColor = contentColor ?: Color.Unspecified,
+                    contentColor = effectiveContentColor ?: Color.Unspecified,
                 )
             } else {
                 CardDefaults.cardColors()
@@ -316,7 +325,11 @@ object LayoutViews {
                 colors = colors,
                 elevation = elevation,
             ) {
-                CompositionLocalProvider(LocalFyreColumnScope provides this) {
+                CompositionLocalProvider(
+                    LocalFyreColumnScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreBoxScope provides null,
+                ) {
                     RenderChildren(node)
                 }
             }
@@ -325,15 +338,17 @@ object LayoutViews {
         registry.registerElement("ElevatedCard") { node, modifier, resolvedStyle ->
             val containerColor = resolvedStyle.containerColor
                 ?: parseColorString(node.attributeValue("containerColor") ?: node.attributeValue("color"))
-            val contentColor = resolvedStyle.contentColor
+            val explicitContentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
+            val effectiveContentColor = explicitContentColor
+                ?: containerColor?.let { resolveContrastContentColor(it) }
             val shape = resolvedStyle.shape
                 ?: parseShapeString(node.attributeValue("shape"))
                 ?: CardDefaults.elevatedShape
-            val colors = if (containerColor != null || contentColor != null) {
+            val colors = if (containerColor != null || effectiveContentColor != null) {
                 CardDefaults.elevatedCardColors(
                     containerColor = containerColor ?: Color.Unspecified,
-                    contentColor = contentColor ?: Color.Unspecified,
+                    contentColor = effectiveContentColor ?: Color.Unspecified,
                 )
             } else {
                 CardDefaults.elevatedCardColors()
@@ -350,7 +365,11 @@ object LayoutViews {
                 colors = colors,
                 elevation = elevation,
             ) {
-                CompositionLocalProvider(LocalFyreColumnScope provides this) {
+                CompositionLocalProvider(
+                    LocalFyreColumnScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreBoxScope provides null,
+                ) {
                     RenderChildren(node)
                 }
             }
@@ -359,15 +378,17 @@ object LayoutViews {
         registry.registerElement("OutlinedCard") { node, modifier, resolvedStyle ->
             val containerColor = resolvedStyle.containerColor
                 ?: parseColorString(node.attributeValue("containerColor") ?: node.attributeValue("color"))
-            val contentColor = resolvedStyle.contentColor
+            val explicitContentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
+            val effectiveContentColor = explicitContentColor
+                ?: containerColor?.let { resolveContrastContentColor(it) }
             val shape = resolvedStyle.shape
                 ?: parseShapeString(node.attributeValue("shape"))
                 ?: CardDefaults.outlinedShape
-            val colors = if (containerColor != null || contentColor != null) {
+            val colors = if (containerColor != null || effectiveContentColor != null) {
                 CardDefaults.outlinedCardColors(
                     containerColor = containerColor ?: Color.Unspecified,
-                    contentColor = contentColor ?: Color.Unspecified,
+                    contentColor = effectiveContentColor ?: Color.Unspecified,
                 )
             } else {
                 CardDefaults.outlinedCardColors()
@@ -385,7 +406,11 @@ object LayoutViews {
                 colors = colors,
                 border = border,
             ) {
-                CompositionLocalProvider(LocalFyreColumnScope provides this) {
+                CompositionLocalProvider(
+                    LocalFyreColumnScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreBoxScope provides null,
+                ) {
                     RenderChildren(node)
                 }
             }
@@ -416,22 +441,26 @@ object LayoutViews {
                 ?: MaterialTheme.colorScheme.background
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
+                ?: resolveContrastContentColor(containerColor)
 
             Scaffold(
                 modifier = modifier,
                 containerColor = containerColor,
                 contentColor = contentColor,
-                topBar = { topBarSlot?.let { NodeView(it) } },
-                bottomBar = { bottomBarSlot?.let { NodeView(it) } },
-                floatingActionButton = { fabSlot?.let { NodeView(it) } },
+                topBar = { ClearLayoutScopes { topBarSlot?.let { NodeView(it) } } },
+                bottomBar = { ClearLayoutScopes { bottomBarSlot?.let { NodeView(it) } } },
+                floatingActionButton = { ClearLayoutScopes { fabSlot?.let { NodeView(it) } } },
             ) { innerPadding ->
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
-                    CompositionLocalProvider(LocalFyreBoxScope provides this) {
+                    CompositionLocalProvider(
+                        LocalFyreBoxScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreColumnScope provides null,
+                    ) {
                         RenderChildren(node)
                     }
                 }
@@ -460,7 +489,7 @@ object LayoutViews {
                 ?: BottomAppBarDefaults.containerColor
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
+                ?: resolveContrastContentColor(containerColor)
             val tonalElev = resolvedStyle.tonalElevation
                 ?: parseDpString(node.attributeValue("tonalElevation"))
                 ?: BottomAppBarDefaults.ContainerElevation
@@ -468,12 +497,16 @@ object LayoutViews {
 
             BottomAppBar(
                 actions = {
-                    CompositionLocalProvider(LocalFyreRowScope provides this) {
+                    CompositionLocalProvider(
+                        LocalFyreRowScope provides this,
+                        LocalFyreColumnScope provides null,
+                        LocalFyreBoxScope provides null,
+                    ) {
                         RenderChildren(node)
                     }
                 },
                 modifier = modifier,
-                floatingActionButton = fabSlot?.let { slot -> { NodeView(slot) } },
+                floatingActionButton = fabSlot?.let { slot -> { ClearLayoutScopes { NodeView(slot) } } },
                 containerColor = containerColor,
                 contentColor = contentColor,
                 tonalElevation = tonalElev,
@@ -486,7 +519,7 @@ object LayoutViews {
                 ?: MaterialTheme.colorScheme.surfaceContainer
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
+                ?: resolveContrastContentColor(containerColor)
             val tonalElev = resolvedStyle.tonalElevation
                 ?: parseDpString(node.attributeValue("tonalElevation"))
                 ?: 3.dp
@@ -496,7 +529,11 @@ object LayoutViews {
                 contentColor = contentColor,
                 tonalElevation = tonalElev,
             ) {
-                CompositionLocalProvider(LocalFyreRowScope provides this) {
+                CompositionLocalProvider(
+                    LocalFyreRowScope provides this,
+                    LocalFyreColumnScope provides null,
+                    LocalFyreBoxScope provides null,
+                ) {
                     RenderChildren(node)
                 }
             }
@@ -530,15 +567,19 @@ object LayoutViews {
                     alwaysShowLabel = alwaysShowLabel,
                     modifier = modifier,
                     icon = {
-                        when {
-                            iconSlot != null -> NodeView(iconSlot)
-                            !iconName.isNullOrBlank() -> RenderMaterialIconByName(iconName, contentDescription = labelText)
-                            else -> Spacer(Modifier.size(24.dp))
+                        ClearLayoutScopes {
+                            when {
+                                iconSlot != null -> NodeView(iconSlot)
+                                !iconName.isNullOrBlank() -> RenderMaterialIconByName(iconName, contentDescription = labelText)
+                                else -> Spacer(Modifier.size(24.dp))
+                            }
                         }
                     },
                     label = if (labelSlot != null || !labelText.isNullOrBlank()) {
                         {
-                            if (labelSlot != null) NodeView(labelSlot) else Text(labelText.orEmpty())
+                            ClearLayoutScopes {
+                                if (labelSlot != null) NodeView(labelSlot) else Text(labelText.orEmpty())
+                            }
                         }
                     } else {
                         null
@@ -553,15 +594,29 @@ object LayoutViews {
                 ?: MaterialTheme.colorScheme.surface
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
+                ?: resolveContrastContentColor(containerColor)
             val headerSlot = node.templateChild("header")
             NavigationRail(
                 modifier = modifier,
                 containerColor = containerColor,
                 contentColor = contentColor,
-                header = headerSlot?.let { slot -> { NodeView(slot) } },
+                header = headerSlot?.let { slot ->
+                    {
+                        CompositionLocalProvider(
+                            LocalFyreColumnScope provides this,
+                            LocalFyreRowScope provides null,
+                            LocalFyreBoxScope provides null,
+                        ) {
+                            NodeView(slot)
+                        }
+                    }
+                },
             ) {
-                CompositionLocalProvider(LocalFyreColumnScope provides this) {
+                CompositionLocalProvider(
+                    LocalFyreColumnScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreBoxScope provides null,
+                ) {
                     RenderChildren(node)
                 }
             }
@@ -585,15 +640,19 @@ object LayoutViews {
                 alwaysShowLabel = alwaysShowLabel,
                 modifier = modifier,
                 icon = {
-                    when {
-                        iconSlot != null -> NodeView(iconSlot)
-                        !iconName.isNullOrBlank() -> RenderMaterialIconByName(iconName, contentDescription = labelText)
-                        else -> Spacer(Modifier.size(24.dp))
+                    ClearLayoutScopes {
+                        when {
+                            iconSlot != null -> NodeView(iconSlot)
+                            !iconName.isNullOrBlank() -> RenderMaterialIconByName(iconName, contentDescription = labelText)
+                            else -> Spacer(Modifier.size(24.dp))
+                        }
                     }
                 },
                 label = if (labelSlot != null || !labelText.isNullOrBlank()) {
                     {
-                        if (labelSlot != null) NodeView(labelSlot) else Text(labelText.orEmpty())
+                        ClearLayoutScopes {
+                            if (labelSlot != null) NodeView(labelSlot) else Text(labelText.orEmpty())
+                        }
                     }
                 } else {
                     null
@@ -621,7 +680,7 @@ object LayoutViews {
                 ?: FloatingActionButtonDefaults.containerColor
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
+                ?: resolveContrastContentColor(containerColor)
             val shape = resolvedStyle.shape
                 ?: parseShapeString(node.attributeValue("shape"))
                 ?: FloatingActionButtonDefaults.extendedFabShape
@@ -639,14 +698,18 @@ object LayoutViews {
                 containerColor = containerColor,
                 contentColor = contentColor,
                 icon = {
-                    when {
-                        iconSlot != null -> NodeView(iconSlot)
-                        !iconName.isNullOrBlank() -> RenderMaterialIconByName(iconName, contentDescription = labelText)
-                        else -> Unit
+                    ClearLayoutScopes {
+                        when {
+                            iconSlot != null -> NodeView(iconSlot)
+                            !iconName.isNullOrBlank() -> RenderMaterialIconByName(iconName, contentDescription = labelText)
+                            else -> Unit
+                        }
                     }
                 },
                 text = {
-                    if (textSlot != null) NodeView(textSlot) else Text(labelText)
+                    ClearLayoutScopes {
+                        if (textSlot != null) NodeView(textSlot) else Text(labelText)
+                    }
                 },
             )
         }
@@ -659,7 +722,7 @@ object LayoutViews {
                 ?: MaterialTheme.colorScheme.inverseSurface
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: MaterialTheme.colorScheme.inverseOnSurface
+                ?: resolveContrastContentColor(containerColor)
             val actionLabel = node.attributeValue("actionLabel") ?: node.attributeValue("action")
             val message = node.attributeValue("message") ?: node.attributeValue("text") ?: node.textContent.trim()
             val kids = node.renderableNonTemplateChildren()
@@ -685,12 +748,16 @@ object LayoutViews {
                     null
                 },
             ) {
-                if (kids.any { it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT }) {
-                    for (child in kids) {
-                        key(child.id) { NodeView(child) }
+                ClearLayoutScopes {
+                    ApplyResolvedTextStyle(resolvedStyle) {
+                        if (kids.any { it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT }) {
+                            for (child in kids) {
+                                key(child.id) { NodeView(child) }
+                            }
+                        } else {
+                            Text(message)
+                        }
                     }
-                } else {
-                    Text(message)
                 }
             }
         }
@@ -718,7 +785,11 @@ object LayoutViews {
                 },
                 modifier = modifier,
             ) {
-                CompositionLocalProvider(LocalFyreBoxScope provides this) {
+                CompositionLocalProvider(
+                    LocalFyreBoxScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreColumnScope provides null,
+                ) {
                     RenderChildren(node)
                 }
             }
@@ -741,7 +812,7 @@ object LayoutViews {
                 ?: MaterialTheme.colorScheme.surfaceContainerLow
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
+                ?: resolveContrastContentColor(containerColor)
 
             ModalBottomSheet(
                 onDismissRequest = {
@@ -757,7 +828,11 @@ object LayoutViews {
                 containerColor = containerColor,
                 contentColor = contentColor,
             ) {
-                CompositionLocalProvider(LocalFyreColumnScope provides this) {
+                CompositionLocalProvider(
+                    LocalFyreColumnScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreBoxScope provides null,
+                ) {
                     RenderChildren(node)
                 }
             }
@@ -781,7 +856,7 @@ object LayoutViews {
                 ?: MaterialTheme.colorScheme.background
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: contentColorFor(containerColor)
+                ?: resolveContrastContentColor(containerColor)
 
             Dialog(
                 onDismissRequest = {
@@ -839,20 +914,57 @@ object LayoutViews {
             }
         }
 
-        val items = node.renderableNonTemplateChildren()
-        val childIntoView = session?.store?.pendingScrollCommands?.values?.firstOrNull { cmd ->
-            cmd is FyreScrollCommand.ScrollIntoView && items.any { it.id == cmd.nodeID }
-        }
+        val childIntoView = session?.store?.pendingScrollCommands?.values
+            ?.filterIsInstance<FyreScrollCommand.ScrollIntoView>()
+            ?.firstOrNull { cmd -> isDescendantOf(session.store.node(cmd.nodeID), node) }
         LaunchedEffect(childIntoView?.requestID, reducedMotion) {
             if (childIntoView != null) {
                 val frame = session.geometry.layoutBox(childIntoView.nodeID)?.frame
+                val containerFrame = session.geometry.layoutBox(node.id)?.frame
                 val animate = childIntoView.animated && !reducedMotion
                 if (frame != null) {
-                    if (axis != "horizontal") {
-                        val py = (frame.y * density).roundToInt().coerceAtLeast(0)
-                        if (animate) verticalState.animateScrollTo(py) else verticalState.scrollTo(py)
+                    val containerOriginY = containerFrame?.y ?: 0.0
+                    val containerOriginX = containerFrame?.x ?: 0.0
+                    val viewportH = if (verticalState.viewportSize > 0) {
+                        verticalState.viewportSize / density.toDouble()
                     } else {
-                        val px = (frame.x * density).roundToInt().coerceAtLeast(0)
+                        containerFrame?.height ?: 0.0
+                    }
+                    val viewportW = if (horizontalState.viewportSize > 0) {
+                        horizontalState.viewportSize / density.toDouble()
+                    } else {
+                        containerFrame?.width ?: 0.0
+                    }
+                    if (axis != "horizontal") {
+                        val currentY = verticalState.value / density.toDouble()
+                        val contentY = (frame.y - containerOriginY) + currentY
+                        val anchoredY = when (childIntoView.anchor) {
+                            FyreScrollAnchor.TOP, FyreScrollAnchor.LEADING -> contentY
+                            FyreScrollAnchor.CENTER -> contentY - ((viewportH - frame.height) / 2.0)
+                            FyreScrollAnchor.BOTTOM, FyreScrollAnchor.TRAILING -> contentY - (viewportH - frame.height)
+                            FyreScrollAnchor.NEAREST -> when {
+                                contentY < currentY -> contentY
+                                contentY + frame.height > currentY + viewportH -> contentY - (viewportH - frame.height)
+                                else -> currentY
+                            }
+                        }
+                        val py = (anchoredY * density).roundToInt().coerceIn(0, verticalState.maxValue)
+                        if (animate) verticalState.animateScrollTo(py) else verticalState.scrollTo(py)
+                    }
+                    if (axis == "horizontal" || axis == "both") {
+                        val currentX = horizontalState.value / density.toDouble()
+                        val contentX = (frame.x - containerOriginX) + currentX
+                        val anchoredX = when (childIntoView.anchor) {
+                            FyreScrollAnchor.TOP, FyreScrollAnchor.LEADING -> contentX
+                            FyreScrollAnchor.CENTER -> contentX - ((viewportW - frame.width) / 2.0)
+                            FyreScrollAnchor.BOTTOM, FyreScrollAnchor.TRAILING -> contentX - (viewportW - frame.width)
+                            FyreScrollAnchor.NEAREST -> when {
+                                contentX < currentX -> contentX
+                                contentX + frame.width > currentX + viewportW -> contentX - (viewportW - frame.width)
+                                else -> currentX
+                            }
+                        }
+                        val px = (anchoredX * density).roundToInt().coerceIn(0, horizontalState.maxValue)
                         if (animate) horizontalState.animateScrollTo(px) else horizontalState.scrollTo(px)
                     }
                 }
@@ -958,7 +1070,11 @@ object LayoutViews {
     }
 
     @Composable
-    private fun RenderNavigationLink(node: FyreNode, modifier: Modifier) {
+    private fun RenderNavigationLink(
+        node: FyreNode,
+        modifier: Modifier,
+        resolvedStyle: FyreResolvedStyle,
+    ) {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
         val enabled = !node.isDisabled
@@ -976,9 +1092,10 @@ object LayoutViews {
                 .fillMaxWidth()
                 .semantics { role = Role.Button }
                 .clickable(enabled = enabled && !isFrozen) {
-                    session?.activate(node)
                     if (!destination.isNullOrBlank()) {
                         session?.navigate(destination)
+                    } else {
+                        session?.activate(node)
                     }
                 }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -986,19 +1103,38 @@ object LayoutViews {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Box(modifier = Modifier.weight(1f)) {
-                when {
-                    labelSlot != null -> NodeView(labelSlot)
-                    hasElementKids -> Column {
-                        for (child in kids) {
-                            key(child.id) { NodeView(child) }
+                CompositionLocalProvider(
+                    LocalFyreBoxScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreColumnScope provides null,
+                ) {
+                    ApplyResolvedTextStyle(resolvedStyle) {
+                        when {
+                            labelSlot != null -> NodeView(labelSlot)
+                            hasElementKids -> Column {
+                                CompositionLocalProvider(
+                                    LocalFyreColumnScope provides this,
+                                    LocalFyreRowScope provides null,
+                                    LocalFyreBoxScope provides null,
+                                ) {
+                                    for (child in kids) {
+                                        key(child.id) { NodeView(child) }
+                                    }
+                                }
+                            }
+
+                            else -> Text(
+                                text = labelText,
+                                style = if (resolvedStyle.textStyle.hasAny) {
+                                    MaterialTheme.typography.bodyLarge.merge(LocalTextStyle.current)
+                                } else {
+                                    MaterialTheme.typography.bodyLarge
+                                },
+                                color = resolvedStyle.textStyle.color
+                                    ?: if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
-
-                    else -> Text(
-                        text = labelText,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
             if (showChevron) {
@@ -1012,7 +1148,11 @@ object LayoutViews {
     }
 
     @Composable
-    private fun RenderDisclosureGroup(node: FyreNode, modifier: Modifier) {
+    private fun RenderDisclosureGroup(
+        node: FyreNode,
+        modifier: Modifier,
+        resolvedStyle: FyreResolvedStyle,
+    ) {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
         val reducedMotion = LocalFyreReducedMotion.current
@@ -1051,13 +1191,21 @@ object LayoutViews {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Box(modifier = Modifier.weight(1f)) {
-                    if (labelSlot != null) {
-                        NodeView(labelSlot)
-                    } else {
-                        Text(
-                            text = labelText,
-                            style = MaterialTheme.typography.titleSmall,
-                        )
+                    ClearLayoutScopes {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            if (labelSlot != null) {
+                                NodeView(labelSlot)
+                            } else {
+                                Text(
+                                    text = labelText,
+                                    style = if (resolvedStyle.textStyle.hasAny) {
+                                        MaterialTheme.typography.titleSmall.merge(LocalTextStyle.current)
+                                    } else {
+                                        MaterialTheme.typography.titleSmall
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
                 Icon(
@@ -1075,14 +1223,20 @@ object LayoutViews {
                             .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        RenderChildren(node)
+                        CompositionLocalProvider(
+                            LocalFyreColumnScope provides this,
+                            LocalFyreRowScope provides null,
+                            LocalFyreBoxScope provides null,
+                        ) {
+                            RenderChildren(node)
+                        }
                     }
                 }
             } else {
                 AnimatedVisibility(
                     visible = localExpanded,
-                    enter = EnterTransition.None,
-                    exit = ExitTransition.None,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
                 ) {
                     Column(
                         modifier = Modifier
@@ -1090,7 +1244,13 @@ object LayoutViews {
                             .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        RenderChildren(node)
+                        CompositionLocalProvider(
+                            LocalFyreColumnScope provides this,
+                            LocalFyreRowScope provides null,
+                            LocalFyreBoxScope provides null,
+                        ) {
+                            RenderChildren(node)
+                        }
                     }
                 }
             }
@@ -1098,7 +1258,11 @@ object LayoutViews {
     }
 
     @Composable
-    private fun RenderContentUnavailableView(node: FyreNode, modifier: Modifier) {
+    private fun RenderContentUnavailableView(
+        node: FyreNode,
+        modifier: Modifier,
+        resolvedStyle: FyreResolvedStyle,
+    ) {
         val labelSlot = node.templateChild("label")
         val descriptionSlot = node.templateChild("description")
         val actionsSlot = node.templateChild("actions")
@@ -1113,44 +1277,56 @@ object LayoutViews {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (!iconName.isNullOrBlank()) {
-                RenderMaterialIconByName(
-                    name = iconName,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(44.dp),
-                )
-            }
-            if (labelSlot != null) {
-                NodeView(labelSlot)
-            } else if (title.isNotEmpty()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            if (descriptionSlot != null) {
-                NodeView(descriptionSlot)
-            } else if (!description.isNullOrBlank()) {
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            if (actionsSlot != null) {
-                Spacer(Modifier.height(4.dp))
-                NodeView(actionsSlot)
-            }
-            val extraKids = node.renderableNonTemplateChildren().filter {
-                it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT
-            }
-            if (extraKids.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                for (child in extraKids) {
-                    key(child.id) { NodeView(child) }
+            CompositionLocalProvider(
+                LocalFyreColumnScope provides this,
+                LocalFyreRowScope provides null,
+                LocalFyreBoxScope provides null,
+            ) {
+                ApplyResolvedTextStyle(resolvedStyle) {
+                    if (!iconName.isNullOrBlank()) {
+                        RenderMaterialIconByName(
+                            name = iconName,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(44.dp),
+                        )
+                    }
+                    if (labelSlot != null) {
+                        NodeView(labelSlot)
+                    } else if (title.isNotEmpty()) {
+                        Text(
+                            text = title,
+                            style = if (resolvedStyle.textStyle.hasAny) {
+                                MaterialTheme.typography.titleMedium.merge(LocalTextStyle.current)
+                            } else {
+                                MaterialTheme.typography.titleMedium
+                            },
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (descriptionSlot != null) {
+                        NodeView(descriptionSlot)
+                    } else if (!description.isNullOrBlank()) {
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (actionsSlot != null) {
+                        Spacer(Modifier.height(4.dp))
+                        NodeView(actionsSlot)
+                    }
+                    val extraKids = node.renderableNonTemplateChildren().filter {
+                        it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT
+                    }
+                    if (extraKids.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        for (child in extraKids) {
+                            key(child.id) { NodeView(child) }
+                        }
+                    }
                 }
             }
         }
@@ -1172,7 +1348,7 @@ object LayoutViews {
             ?: FloatingActionButtonDefaults.containerColor
         val contentColor = resolvedStyle.contentColor
             ?: parseColorString(node.attributeValue("contentColor"))
-            ?: contentColorFor(containerColor)
+            ?: resolveContrastContentColor(containerColor)
         val defaultShape = when (size) {
             FabSize.SMALL -> FloatingActionButtonDefaults.smallShape
             FabSize.LARGE -> FloatingActionButtonDefaults.largeShape
@@ -1184,13 +1360,15 @@ object LayoutViews {
         val iconName = node.attributeValue("icon")
 
         val content: @Composable () -> Unit = {
-            val kids = node.renderableNonTemplateChildren()
-            if (kids.isNotEmpty()) {
-                for (child in kids) {
-                    key(child.id) { NodeView(child) }
+            ClearLayoutScopes {
+                val kids = node.renderableNonTemplateChildren()
+                if (kids.isNotEmpty()) {
+                    for (child in kids) {
+                        key(child.id) { NodeView(child) }
+                    }
+                } else if (!iconName.isNullOrBlank()) {
+                    RenderMaterialIconByName(iconName, contentDescription = node.attributeValue("contentDescription"))
                 }
-            } else if (!iconName.isNullOrBlank()) {
-                RenderMaterialIconByName(iconName, contentDescription = node.attributeValue("contentDescription"))
             }
         }
 
@@ -1240,9 +1418,14 @@ object LayoutViews {
         val containerColor = resolvedStyle.containerColor
             ?: parseColorString(node.attributeValue("containerColor"))
             ?: Color.Unspecified
-        val titleContentColor = resolvedStyle.contentColor
+        val explicitTitleContentColor = resolvedStyle.contentColor
             ?: parseColorString(node.attributeValue("titleContentColor"))
-            ?: Color.Unspecified
+        val titleContentColor = explicitTitleContentColor
+            ?: if (containerColor != Color.Unspecified) {
+                resolveContrastContentColor(containerColor)
+            } else {
+                Color.Unspecified
+            }
 
         val colors = TopAppBarDefaults.topAppBarColors(
             containerColor = containerColor,
@@ -1250,13 +1433,21 @@ object LayoutViews {
         )
 
         val titleComposable: @Composable () -> Unit = {
-            if (titleSlot != null) NodeView(titleSlot) else Text(titleText)
+            ClearLayoutScopes {
+                if (titleSlot != null) NodeView(titleSlot) else Text(titleText)
+            }
         }
         val navComposable: @Composable () -> Unit = {
-            navSlot?.let { NodeView(it) }
+            ClearLayoutScopes {
+                navSlot?.let { NodeView(it) }
+            }
         }
         val actionsComposable: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-            CompositionLocalProvider(LocalFyreRowScope provides this) {
+            CompositionLocalProvider(
+                LocalFyreRowScope provides this,
+                LocalFyreColumnScope provides null,
+                LocalFyreBoxScope provides null,
+            ) {
                 for (action in actionSlots) {
                     key(action.id) { NodeView(action) }
                 }
@@ -1324,6 +1515,48 @@ object LayoutViews {
         return default
     }
 
+    /**
+     * Resolves a high-contrast foreground color for [containerColor]: uses Material 3
+     * `contentColorFor(containerColor)` for scheme colors and falls back to luminance-derived
+     * dark/light ink for custom hex backgrounds so Dark Mode / TV / Wear / XR never render
+     * invisible white-on-white or dark-on-dark text.
+     */
+    @Composable
+    internal fun resolveContrastContentColor(containerColor: Color): Color {
+        val fromScheme = MaterialTheme.colorScheme.contentColorFor(containerColor)
+        if (fromScheme != Color.Unspecified) return fromScheme
+        val effective = if (containerColor.alpha < 0.99f) {
+            containerColor.compositeOver(MaterialTheme.colorScheme.background)
+        } else {
+            containerColor
+        }
+        return if (effective.luminance() >= 0.5f) {
+            Color(0xFF0F172A)
+        } else {
+            Color(0xFFF8FAFC)
+        }
+    }
+
+    /** Clears all outer parent layout scopes (`BoxScope`, `RowScope`, `ColumnScope`). */
+    @Composable
+    internal fun ClearLayoutScopes(content: @Composable () -> Unit) {
+        CompositionLocalProvider(
+            LocalFyreBoxScope provides null,
+            LocalFyreRowScope provides null,
+            LocalFyreColumnScope provides null,
+            content = content,
+        )
+    }
+
+    private fun isDescendantOf(candidate: FyreNode?, ancestor: FyreNode): Boolean {
+        var cur = candidate?.parent
+        while (cur != null) {
+            if (cur.id == ancestor.id) return true
+            cur = cur.parent
+        }
+        return false
+    }
+
     @Composable
     internal fun RenderChildren(node: FyreNode) {
         for (child in node.renderableNonTemplateChildren()) {
@@ -1336,7 +1569,11 @@ object LayoutViews {
     @Composable
     private fun RenderChildrenInBox(node: FyreNode) {
         Box {
-            CompositionLocalProvider(LocalFyreBoxScope provides this) {
+            CompositionLocalProvider(
+                LocalFyreBoxScope provides this,
+                LocalFyreRowScope provides null,
+                LocalFyreColumnScope provides null,
+            ) {
                 RenderChildren(node)
             }
         }

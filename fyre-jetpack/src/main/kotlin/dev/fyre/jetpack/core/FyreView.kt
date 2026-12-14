@@ -8,10 +8,11 @@ import android.os.Build
 import android.provider.Settings
 import android.text.format.DateFormat
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,7 +51,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +59,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
@@ -86,7 +87,6 @@ import dev.fyre.bridge.FyreSizeClass
 import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.bridge.FyreViewportMetrics
 import dev.fyre.jetpack.BuildConfig
-import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -107,7 +107,7 @@ fun FyreView(
     reachability: FyreReachabilityMonitor? = null,
     autoReloadOnReconnect: Boolean = true,
     showOfflineBanner: Boolean = true,
-    showDebugOverlay: Boolean = BuildConfig.DEBUG,
+    showDebugOverlays: Boolean = BuildConfig.DEBUG,
 ) {
     val engine = session.engine
     val context = LocalContext.current
@@ -116,7 +116,39 @@ fun FyreView(
     val layoutDirection = LocalLayoutDirection.current
     val hapticFeedback = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val isDark = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val focusManager = LocalFocusManager.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    // Wire Android system Back gesture / button to NavigationCoordinator & session history.
+    if (LocalOnBackPressedDispatcherOwner.current != null) {
+        val canHandleBack = session.navigation.activeFullScreenCover != null ||
+            session.navigation.activeSheet != null ||
+            session.navigation.path.isNotEmpty() ||
+            session.canGoBack
+        BackHandler(enabled = canHandleBack) {
+            when {
+                session.navigation.activeFullScreenCover != null ->
+                    session.navigation.handleUserDismissFullScreenCover()
+                session.navigation.activeSheet != null ->
+                    session.navigation.handleUserDismissSheet()
+                session.navigation.path.isNotEmpty() ->
+                    session.navigation.handleUserPop(1)
+                session.canGoBack ->
+                    session.goBack()
+            }
+        }
+    }
+
+    // Handle RenderOp.SetFocus(null) once at root (O(1)) without per-node store observation.
+    val focusRevision = session.store.focusChangeRevision
+    LaunchedEffect(focusRevision) {
+        if (focusRevision > 0L && session.store.focusedNodeID == null) {
+            try {
+                focusManager.clearFocus(force = true)
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     // Bind Compose HapticFeedback into the engine's built-in AndroidHapticsCapability.
     DisposableEffect(engine, hapticFeedback) {
@@ -230,8 +262,11 @@ fun FyreView(
                     CompositionLocalProvider(LocalFyreIsFrozenSnapshot provides true) {
                         NodeView(node = frozenRoot, modifier = Modifier.fillMaxSize())
                     }
-                } else if (rootNode != null) {
-                    NodeView(node = rootNode, modifier = Modifier.fillMaxSize())
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.background,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {}
                 }
             } else if (rootNode != null) {
                 NodeView(node = rootNode, modifier = Modifier.fillMaxSize())
@@ -299,8 +334,8 @@ fun FyreView(
                 )
             }
 
-            // 4. DEBUG-only Node Highlight & Diagnostics Overlays (stripped in Release builds).
-            if (BuildConfig.DEBUG && showDebugOverlay) {
+            // 4. Optional Node Highlight & Diagnostics Overlays (controlled by showDebugOverlays).
+            if (showDebugOverlays) {
                 FyreNodeHighlightOverlay(session = session)
                 FyreDiagnosticsOverlay(session = session)
             }
@@ -320,28 +355,33 @@ fun FyreView(
     reachability: FyreReachabilityMonitor? = null,
     autoReloadOnReconnect: Boolean = true,
     showOfflineBanner: Boolean = true,
-    showDebugOverlay: Boolean = BuildConfig.DEBUG,
+    showDebugOverlays: Boolean = BuildConfig.DEBUG,
 ) {
     var activeSession by remember(engine) { mutableStateOf<FyreTabSession?>(null) }
-    val coroutineScope = rememberCoroutineScope()
+    var isDisposed by remember(engine) { mutableStateOf(false) }
 
     LaunchedEffect(engine, url) {
         val existing = activeSession
         if (existing == null) {
-            activeSession = engine.openTab(initialURL = url)
+            val opened = engine.openTab(initialURL = url)
+            if (isDisposed) {
+                engine.closeTabAsync(opened)
+            } else {
+                activeSession = opened
+            }
         } else if (existing.currentURL != url) {
             existing.navigate(url)
         }
     }
 
     DisposableEffect(engine) {
+        isDisposed = false
         onDispose {
+            isDisposed = true
             val sessionToClose = activeSession
             activeSession = null
             if (sessionToClose != null) {
-                coroutineScope.launch {
-                    engine.closeTab(sessionToClose)
-                }
+                engine.closeTabAsync(sessionToClose)
             }
         }
     }
@@ -354,17 +394,30 @@ fun FyreView(
             reachability = reachability,
             autoReloadOnReconnect = autoReloadOnReconnect,
             showOfflineBanner = showOfflineBanner,
-            showDebugOverlay = showDebugOverlay,
+            showDebugOverlays = showDebugOverlays,
         )
     } else {
-        // Cold-start `launch` lifecycle template fallback while session boots.
-        val launchTemplate = remember(engine, url) {
-            engine.lifecycleTemplates.resolve(FyreLifecycleTemplateKind.LAUNCH, originURL = url)
+        // Cold-start `launch` lifecycle template fallback while session boots (non-blocking disk warm).
+        var launchTemplate by remember(engine, url) {
+            mutableStateOf(
+                engine.lifecycleTemplates.resolveInMemory(FyreLifecycleTemplateKind.LAUNCH, originURL = url),
+            )
+        }
+        LaunchedEffect(engine, url) {
+            val resolved = engine.lifecycleTemplates.resolveAsync(
+                kind = FyreLifecycleTemplateKind.LAUNCH,
+                originURL = url,
+                ioDispatcher = engine.ioDispatcher,
+            )
+            if (resolved != launchTemplate) {
+                launchTemplate = resolved
+            }
         }
         Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                if (launchTemplate != null) {
-                    val launchNode = remember(launchTemplate) { FyreNode.fromSubtree(launchTemplate.subtree) }
+                val activeLaunchTemplate = launchTemplate
+                if (activeLaunchTemplate != null) {
+                    val launchNode = remember(activeLaunchTemplate) { FyreNode.fromSubtree(activeLaunchTemplate.subtree) }
                     CompositionLocalProvider(
                         LocalFyreEngine provides engine,
                         LocalFyreModifierParser provides engine.modifierParser,
@@ -422,11 +475,24 @@ private fun FyreLifecycleOverlayHost(
     kind: FyreLifecycleTemplateKind,
 ) {
     val engine = session.engine
-    val resolvedTemplate = remember(kind, session.currentURL, session.store.lastSequence) {
-        engine.lifecycleTemplates.resolve(kind = kind, originURL = session.currentURL)
+    var resolvedTemplate by remember(kind, session.currentURL, session.store.lastSequence) {
+        mutableStateOf(
+            engine.lifecycleTemplates.resolveInMemory(kind = kind, originURL = session.currentURL),
+        )
+    }
+    LaunchedEffect(kind, session.currentURL, session.store.lastSequence) {
+        val resolved = engine.lifecycleTemplates.resolveAsync(
+            kind = kind,
+            originURL = session.currentURL,
+            ioDispatcher = engine.ioDispatcher,
+        )
+        if (resolved != resolvedTemplate) {
+            resolvedTemplate = resolved
+        }
     }
 
-    val requestedPresentation = resolvedTemplate?.presentation ?: FyreLifecyclePresentation.AUTOMATIC
+    val activeTemplate = resolvedTemplate
+    val requestedPresentation = activeTemplate?.presentation ?: FyreLifecyclePresentation.AUTOMATIC
     val isFullScreenReplace = !session.hasRenderedBody || requestedPresentation == FyreLifecyclePresentation.REPLACE
 
     val failure = when (connectionState) {
@@ -452,9 +518,9 @@ private fun FyreLifecycleOverlayHost(
     }
 
     CompositionLocalProvider(LocalFyreLifecycleContext provides lifecycleContext) {
-        if (resolvedTemplate != null) {
-            val templateNode = remember(resolvedTemplate) {
-                FyreNode.fromSubtree(resolvedTemplate.subtree)
+        if (activeTemplate != null) {
+            val templateNode = remember(activeTemplate) {
+                FyreNode.fromSubtree(activeTemplate.subtree)
             }
             if (isFullScreenReplace) {
                 Surface(

@@ -120,10 +120,11 @@ private val TvDarkColorScheme = darkColorScheme(
 @Composable
 fun TvShowcaseRootView(
     initialRoute: ShowcaseRoute = ShowcaseRoute.COUNTER,
-    controller: ShowcaseController = remember { ShowcaseController(initialRoute = initialRoute) },
+    controller: ShowcaseController = LocalContext.current.applicationContext.let { appCtx ->
+        remember(appCtx) { ShowcaseController(initialRoute = initialRoute, appContext = appCtx) }
+    },
     modifier: Modifier = Modifier,
 ) {
-    val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
@@ -153,9 +154,7 @@ fun TvShowcaseRootView(
 
     DisposableEffect(controller) {
         onDispose {
-            coroutineScope.launch {
-                controller.shutdown()
-            }
+            controller.shutdownAsync()
         }
     }
 
@@ -279,7 +278,11 @@ internal fun TvShowcaseShell(
                                     .fillMaxHeight(),
                             ) {
                                 if (activeSession != null) {
-                                    FyreView(session = activeSession, modifier = Modifier.fillMaxSize())
+                                    FyreView(
+                                        session = activeSession,
+                                        modifier = Modifier.fillMaxSize(),
+                                        reachability = controller.reachability,
+                                    )
                                 } else {
                                     Box(
                                         modifier = Modifier.fillMaxSize(),

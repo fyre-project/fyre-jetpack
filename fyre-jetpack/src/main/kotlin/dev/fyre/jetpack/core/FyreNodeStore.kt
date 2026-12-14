@@ -10,6 +10,7 @@ import dev.fyre.bridge.FyreSubtreeNode
 import dev.fyre.bridge.GeometrySnapshot
 import dev.fyre.bridge.RenderCommit
 import dev.fyre.bridge.RenderOp
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /** Pending programmatic scroll command published by [FyreNodeStore] for scrollable composables. */
@@ -45,8 +46,8 @@ class FyreNodeStore(
     val geometry: GeometrySnapshot? = null,
     var onSequenceGap: ((expected: Long, actual: Long) -> Unit)? = null,
 ) {
-    private var nodesByID = HashMap<FyreNodeID, FyreNode>()
-    private var paintOrderByID = HashMap<FyreNodeID, Int>()
+    private var nodesByID = ConcurrentHashMap<FyreNodeID, FyreNode>()
+    private var paintOrderByID = ConcurrentHashMap<FyreNodeID, Int>()
     private val scrollRequestCounter = AtomicLong(0L)
 
     var rootNode: FyreNode? by mutableStateOf(null)
@@ -56,6 +57,10 @@ class FyreNodeStore(
         private set
 
     var focusedNodeID: FyreNodeID? by mutableStateOf(null)
+        private set
+
+    /** Monotonically incremented on every [RenderOp.SetFocus] commit (including `SetFocus(null)`). */
+    var focusChangeRevision: Long by mutableLongStateOf(0L)
         private set
 
     var pendingScrollCommands: Map<FyreNodeID, FyreScrollCommand> by mutableStateOf(emptyMap())
@@ -78,6 +83,30 @@ class FyreNodeStore(
     fun nodeByExplicitID(explicitID: String): FyreNode? {
         if (explicitID.isEmpty()) return null
         return nodesByID.values.firstOrNull { it.explicitID == explicitID }
+    }
+
+    /** Returns all live nodes referencing `$bindingName` in their attributes or style statements. */
+    fun nodesReferencingBinding(bindingName: String): List<FyreNode> {
+        val clean = bindingName.trim().removePrefix("$")
+        if (clean.isEmpty()) return emptyList()
+        val token = "$$clean"
+        fun containsBindingToken(text: String): Boolean {
+            var idx = text.indexOf(token)
+            while (idx >= 0) {
+                val end = idx + token.length
+                val nextChar = text.getOrNull(end)
+                if (nextChar == null || (!nextChar.isLetterOrDigit() && nextChar != '_')) {
+                    return true
+                }
+                idx = text.indexOf(token, startIndex = end)
+            }
+            return false
+        }
+        return nodesByID.values.filter { candidate ->
+            candidate.attributes.values.any { it.trim() == token } ||
+                candidate.style?.let(::containsBindingToken) == true ||
+                candidate.resolvedStyleStatements?.any(::containsBindingToken) == true
+        }
     }
 
     /**
@@ -135,15 +164,15 @@ class FyreNodeStore(
     fun shrinkIfNeeded() {
         val currentSize = nodesByID.size
         if (currentSize == 0) {
-            nodesByID = HashMap()
-            paintOrderByID = HashMap()
+            nodesByID = ConcurrentHashMap()
+            paintOrderByID = ConcurrentHashMap()
             return
         }
-        val compactedNodes = HashMap<FyreNodeID, FyreNode>(currentSize + 4)
+        val compactedNodes = ConcurrentHashMap<FyreNodeID, FyreNode>(currentSize + 4)
         compactedNodes.putAll(nodesByID)
         nodesByID = compactedNodes
 
-        val compactedOrder = HashMap<FyreNodeID, Int>(currentSize + 4)
+        val compactedOrder = ConcurrentHashMap<FyreNodeID, Int>(currentSize + 4)
         compactedOrder.putAll(paintOrderByID)
         paintOrderByID = compactedOrder
     }
@@ -163,6 +192,7 @@ class FyreNodeStore(
         paintOrderByID.clear()
         rootNode = null
         focusedNodeID = null
+        focusChangeRevision = 0L
         pendingScrollCommands = emptyMap()
         lastSequence = 0L
         geometry?.reset()
@@ -171,10 +201,10 @@ class FyreNodeStore(
     private fun recomputeTreePaintOrder() {
         val root = rootNode
         if (root == null) {
-            paintOrderByID = HashMap()
+            paintOrderByID = ConcurrentHashMap()
             return
         }
-        val orderMap = HashMap<FyreNodeID, Int>(nodesByID.size + 4)
+        val orderMap = ConcurrentHashMap<FyreNodeID, Int>(nodesByID.size + 4)
         val stack = ArrayDeque<FyreNode>()
         stack.addLast(root)
         var order = 0
@@ -362,6 +392,7 @@ class FyreNodeStore(
             is RenderOp.SetFocus -> {
                 val targetID = op.nodeID
                 focusedNodeID = if (targetID == null || nodesByID.containsKey(targetID)) targetID else null
+                focusChangeRevision += 1L
             }
 
             is RenderOp.SetInteractionStates -> {

@@ -30,18 +30,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.fyre.bridge.FyreNavigationFailure
-import dev.fyre.jetpack.BuildConfig
 
 /**
  * Non-blocking navigation error banner shown over a live rendered body when a subsequent
@@ -99,18 +102,16 @@ fun FyreNavigationErrorOverlay(
 }
 
 /**
- * `BuildConfig.DEBUG`-gated floating diagnostics HUD displaying live runtime diagnostics
- * (`FYRE-*`), console errors, and active DevTools endpoint status.
+ * Floating diagnostics HUD displaying live runtime diagnostics (`FYRE-*`), console errors,
+ * and active DevTools endpoint status.
  *
- * Completely no-ops in Release builds and is stripped via `consumer-rules.pro`.
+ * Visibility is controlled by `FyreView(showDebugOverlays = ...)` (defaulting to app debug builds).
  */
 @Composable
 fun FyreDiagnosticsOverlay(
     session: FyreTabSession,
     modifier: Modifier = Modifier,
 ) {
-    if (!BuildConfig.DEBUG) return
-
     val engine = session.engine
     val diagnostics = session.debugDiagnostics
     val consoleDiags = engine.consoleDiagnostics
@@ -229,28 +230,37 @@ fun FyreDiagnosticsOverlay(
 }
 
 /**
- * `BuildConfig.DEBUG`-gated DevTools element highlight overlay rendering a translucent frame
- * and tag/id label over [FyreTabSession.highlightedNodeID] using live [GeometrySnapshot] bounds.
- *
- * Completely no-ops in Release builds and is stripped via `consumer-rules.pro`.
+ * DevTools element highlight overlay rendering a translucent frame and tag/id label over
+ * [FyreTabSession.highlightedNodeID] using live [GeometrySnapshot] bounds translated into
+ * the overlay's own root coordinate origin.
  */
 @Composable
 fun FyreNodeHighlightOverlay(
     session: FyreTabSession,
     modifier: Modifier = Modifier,
 ) {
-    if (!BuildConfig.DEBUG) return
-
     val targetID = session.highlightedNodeID ?: return
     val layoutBox = session.geometry.layoutBox(targetID) ?: return
     if (!layoutBox.isRendered || !layoutBox.frame.isValid) return
     val node = session.store.node(targetID)
+    val density = LocalDensity.current.density.coerceAtLeast(0.5f).toDouble()
+    var originXDp by remember { mutableDoubleStateOf(0.0) }
+    var originYDp by remember { mutableDoubleStateOf(0.0) }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                if (!coords.isAttached) return@onGloballyPositioned
+                val rootBounds = coords.boundsInRoot()
+                originXDp = rootBounds.left.toDouble() / density
+                originYDp = rootBounds.top.toDouble() / density
+            },
+    ) {
         val frame = layoutBox.frame
         Box(
             modifier = Modifier
-                .offset(x = frame.x.dp, y = frame.y.dp)
+                .offset(x = (frame.x - originXDp).dp, y = (frame.y - originYDp).dp)
                 .size(width = maxOf(1.0, frame.width).dp, height = maxOf(1.0, frame.height).dp)
                 .background(Color(0x3338BDF8))
                 .border(2.dp, Color(0xFF0284C7)),

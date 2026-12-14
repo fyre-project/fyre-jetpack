@@ -43,7 +43,7 @@ object RuntimeFixtures {
                             <Icon name="WifiOff" tint="#ea580c" contentDescription="Offline" />
                             <Text textStyle="titleSmall" fontWeight="Bold">Offline (Tier 3 Fallback)</Text>
                         </Row>
-                        <Text context="errorMessage" textStyle="bodySmall" color="#475569">Connection lost. Retry when network returns.</Text>
+                        <Text context="errorMessage" textStyle="bodySmall" color="#64748b">Connection lost. Retry when network returns.</Text>
                         <Row spacing="8.dp">
                             <Button action="retry">Retry</Button>
                             <OutlinedButton action="back">Dismiss</OutlinedButton>
@@ -54,7 +54,7 @@ object RuntimeFixtures {
                 <Column template="error" presentation="replace" spacing="12.dp" horizontalAlignment="CenterHorizontally" style="padding(24.dp)">
                     <Icon name="Warning" tint="#ea580c" contentDescription="Error" style="size(40.dp)" />
                     <Text textStyle="titleLarge" fontWeight="Bold">Unable to Load Route</Text>
-                    <Text context="errorMessage" textStyle="bodyMedium" color="#475569" textAlign="Center">An unexpected error prevented this route from loading.</Text>
+                    <Text context="errorMessage" textStyle="bodyMedium" color="#64748b" textAlign="Center">An unexpected error prevented this route from loading.</Text>
                     <Row spacing="10.dp">
                         <Button action="retry">Retry</Button>
                         <OutlinedButton action="back">Back</OutlinedButton>
@@ -89,16 +89,16 @@ object RuntimeFixtures {
                     </Row>
                 </Surface>
 
-                <ElevatedCard template="disconnected" presentation="overlay" containerColor="#faf5ff" style="fillMaxWidth()">
+                <ElevatedCard template="disconnected" presentation="overlay" style="fillMaxWidth()">
                     <Column spacing="10.dp" style="fillMaxWidth().padding(18.dp)">
                         <Row spacing="8.dp" verticalAlignment="CenterVertically" style="fillMaxWidth()">
                             <Icon name="WifiOff" tint="#9333ea" contentDescription="Offline" />
                             <Text textStyle="titleMedium" fontWeight="Bold" style="weight(1f)">Offline Overlay (Tier 1)</Text>
-                            <Surface color="#f3e8ff" shape="CircleShape">
+                            <Surface color="#f3e8ff" contentColor="#7e22ce" shape="CircleShape">
                                 <Text textStyle="labelSmall" fontWeight="Bold" color="#7e22ce" style="padding(horizontal = 8.dp, vertical = 3.dp)">overlay</Text>
                             </Surface>
                         </Row>
-                        <Text context="errorMessage" textStyle="bodySmall" color="#475569">This route is not in the offline cache. Your live DOM state stays intact underneath.</Text>
+                        <Text context="errorMessage" textStyle="bodySmall" color="#64748b">This route is not in the offline cache. Your live DOM state stays intact underneath.</Text>
                         <Text context="failedURL" fontFamily="Monospace" textStyle="labelSmall" color="#64748b">/lifecycle/uncached</Text>
                         <Row spacing="10.dp" horizontalArrangement="End" style="fillMaxWidth()">
                             <OutlinedButton action="back">Dismiss</OutlinedButton>
@@ -108,18 +108,18 @@ object RuntimeFixtures {
                 </ElevatedCard>
 
                 <Column template="error" presentation="replace" spacing="14.dp" horizontalAlignment="CenterHorizontally" style="fillMaxWidth().padding(28.dp)">
-                    <Surface color="#f3e8ff" shape="CircleShape">
+                    <Surface color="#f3e8ff" contentColor="#7e22ce" shape="CircleShape">
                         <Text textStyle="labelSmall" fontWeight="Bold" color="#7e22ce" style="padding(horizontal = 12.dp, vertical = 4.dp)">Server &lt;head&gt; Override (Tier 1)</Text>
                     </Surface>
                     <Icon name="ErrorOutline" tint="#dc2626" contentDescription="Server Error" style="size(44.dp)" />
-                    <Surface color="#fee2e2" shape="CircleShape">
+                    <Surface color="#fee2e2" contentColor="#b91c1c" shape="CircleShape">
                         <Row spacing="6.dp" style="padding(horizontal = 12.dp, vertical = 4.dp)">
                             <Text textStyle="labelMedium" fontWeight="Bold" color="#b91c1c">HTTP</Text>
                             <Text context="statusCode" textStyle="labelMedium" fontWeight="Bold" fontFamily="Monospace" color="#b91c1c">503</Text>
                         </Row>
                     </Surface>
                     <Text textStyle="headlineSmall" fontWeight="Bold" textAlign="Center">Server Error Takeover</Text>
-                    <Text context="errorMessage" textStyle="bodyMedium" color="#475569" textAlign="Center">Upstream server failed while loading this route.</Text>
+                    <Text context="errorMessage" textStyle="bodyMedium" color="#64748b" textAlign="Center">Upstream server failed while loading this route.</Text>
                     <Text context="failedURL" fontFamily="Monospace" textStyle="labelSmall" color="#64748b">/lifecycle/503</Text>
                     <FlowRow spacing="10.dp" verticalSpacing="8.dp">
                         <Button action="retry" containerColor="#9333ea" contentColor="#ffffff">Retry</Button>
@@ -145,7 +145,7 @@ object RuntimeFixtures {
                         <Column spacing="12.dp" style="fillMaxWidth().padding(16.dp)">
                             <Text textStyle="titleMedium" fontWeight="Bold">Live State Preservation Under Overlays</Text>
                             <Text textStyle="bodySmall" color="#64748b">Increment this counter before triggering an offline miss overlay or HTTP 503 error takeover to verify the live DOM tree stays intact underneath.</Text>
-                            <Surface color="#f8fafc" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
+                            <Surface tonalElevation="3.dp" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
                                 <Row verticalAlignment="CenterVertically" horizontalArrangement="SpaceBetween" style="fillMaxWidth().padding(14.dp)">
                                     <Column spacing="2.dp">
                                         <Text textStyle="labelMedium" color="#64748b">Preserved Counter</Text>
@@ -195,7 +195,7 @@ object RuntimeFixtures {
                             </Surface>
                             <Icon name="CheckCircle" tint="#16a34a" contentDescription="Cached" style="size(44.dp)" />
                             <Text textStyle="headlineSmall" fontWeight="Bold" textAlign="Center">Served From Offline Cache</Text>
-                            <Text textStyle="bodyMedium" color="#475569" textAlign="Center">Route /lifecycle/cached succeeded even while offline simulation is enabled, keeping connectionState == Connected.</Text>
+                            <Text textStyle="bodyMedium" color="#64748b" textAlign="Center">Route /lifecycle/cached succeeded even while offline simulation is enabled, keeping connectionState == Connected.</Text>
                             <Button id="btn-lifecycle-back-home" containerColor="#16a34a" contentColor="#ffffff">Back to Lifecycle Home</Button>
                         </Column>
                     </ElevatedCard>
@@ -219,7 +219,7 @@ object RuntimeFixtures {
                             </Surface>
                             <Icon name="Cloud" tint="#4f46e5" contentDescription="Online" style="size(44.dp)" />
                             <Text textStyle="headlineSmall" fontWeight="Bold" textAlign="Center">Loaded Online Successfully</Text>
-                            <Text textStyle="bodyMedium" color="#475569" textAlign="Center">Route /lifecycle/uncached is network-only. Enable Offline mode and open it again to observe the Tier 1 disconnected overlay.</Text>
+                            <Text textStyle="bodyMedium" color="#64748b" textAlign="Center">Route /lifecycle/uncached is network-only. Enable Offline mode and open it again to observe the Tier 1 disconnected overlay.</Text>
                             <Button id="btn-lifecycle-back-home">Back to Lifecycle Home</Button>
                         </Column>
                     </ElevatedCard>
@@ -315,19 +315,19 @@ object RuntimeFixtures {
         appendLine("""                        <OutlinedButton id="btn-bench-reset">Reset Stats</OutlinedButton>""")
         appendLine("""                    </FlowRow>""")
         appendLine("""                    <Row spacing="8.dp" style="fillMaxWidth()">""")
-        appendLine("""                        <Surface color="#fffbeb" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
+        appendLine("""                        <Surface tonalElevation="4.dp" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
         appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
-        appendLine("""                                <Text textStyle="labelSmall" color="#92400e">Latest</Text>""")
+        appendLine("""                                <Text textStyle="labelSmall" color="#d97706">Latest</Text>""")
         appendLine("""                                <Text id="bench-latest" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">-- ms</Text>""")
         appendLine("""                            </Column>""")
         appendLine("""                        </Surface>""")
-        appendLine("""                        <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
+        appendLine("""                        <Surface tonalElevation="3.dp" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
         appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
         appendLine("""                                <Text textStyle="labelSmall" color="#64748b">p50</Text>""")
         appendLine("""                                <Text id="bench-p50" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">-- ms</Text>""")
         appendLine("""                            </Column>""")
         appendLine("""                        </Surface>""")
-        appendLine("""                        <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
+        appendLine("""                        <Surface tonalElevation="3.dp" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
         appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
         appendLine("""                                <Text textStyle="labelSmall" color="#64748b">p95</Text>""")
         appendLine("""                                <Text id="bench-p95" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">-- ms</Text>""")
@@ -335,20 +335,20 @@ object RuntimeFixtures {
         appendLine("""                        </Surface>""")
         appendLine("""                    </Row>""")
         appendLine("""                    <Row spacing="8.dp" style="fillMaxWidth()">""")
-        appendLine("""                        <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
+        appendLine("""                        <Surface tonalElevation="3.dp" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
         appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
         appendLine("""                                <Text textStyle="labelSmall" color="#64748b">Bursts Run</Text>""")
         appendLine("""                                <Text id="bench-bursts" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">0</Text>""")
         appendLine("""                            </Column>""")
         appendLine("""                        </Surface>""")
-        appendLine("""                        <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
+        appendLine("""                        <Surface tonalElevation="3.dp" shape="RoundedCornerShape(10.dp)" style="weight(1f)">""")
         appendLine("""                            <Column spacing="2.dp" style="padding(10.dp)">""")
         appendLine("""                                <Text textStyle="labelSmall" color="#64748b">Total Ops</Text>""")
         appendLine("""                                <Text id="bench-total-ops" fontFamily="Monospace" textStyle="titleSmall" fontWeight="Bold" tabularFigures="true">0 ops</Text>""")
         appendLine("""                            </Column>""")
         appendLine("""                        </Surface>""")
         appendLine("""                    </Row>""")
-        appendLine("""                    <Text id="bench-summary" fontFamily="Monospace" textStyle="bodySmall" color="#475569">Idle — tap Run 200-Op Burst to benchmark $BENCHMARK_OPS_PER_BURST atomic RenderOp mutations.</Text>""")
+        appendLine("""                    <Text id="bench-summary" fontFamily="Monospace" textStyle="bodySmall" color="#64748b">Idle — tap Run 200-Op Burst to benchmark $BENCHMARK_OPS_PER_BURST atomic RenderOp mutations.</Text>""")
         appendLine("""                </Column>""")
         appendLine("""            </ElevatedCard>""")
         appendLine()

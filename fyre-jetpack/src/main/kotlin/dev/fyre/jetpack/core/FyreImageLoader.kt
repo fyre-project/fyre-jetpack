@@ -7,8 +7,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import dev.fyre.bridge.FyreImageFetchResponse
 import dev.fyre.bridge.FyreImageResourceFetcher
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -16,6 +20,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Default streaming HTTP image fetcher with strict 16 MB cap. */
 class DefaultFyreImageFetcher : FyreImageResourceFetcher {
@@ -87,16 +93,21 @@ class FyreImageLoader(
 ) {
     private val lock = Any()
     private val defaultFetcher by lazy { DefaultFyreImageFetcher() }
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<FyreImageLoadState>>()
     private val cache = object : LinkedHashMap<String, ImageBitmap>(maxEntries, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
             size > maxEntries
     }
 
-    fun cached(url: String): ImageBitmap? = synchronized(lock) { cache[url] }
+    fun cached(url: String, baseURL: String? = null): ImageBitmap? {
+        val resolved = resolveURL(url, baseURL) ?: return null
+        return synchronized(lock) { cache[resolved] ?: cache[url] }
+    }
 
     fun putCached(url: String, bitmap: ImageBitmap) {
+        val normalized = resolveURL(url, null) ?: url
         synchronized(lock) {
-            cache[url] = bitmap
+            cache[normalized] = bitmap
         }
     }
 
@@ -123,29 +134,59 @@ class FyreImageLoader(
             ?: return FyreImageLoadState.Failure("Empty image URL.")
         cached(resolved)?.let { return FyreImageLoadState.Success(it) }
 
-        return withContext(ioDispatcher) {
-            try {
-                // 1. Check warm disk cache before network fetch
-                val diskBytes = readFromDiskCache(resolved)
-                val rawBytes = if (diskBytes != null && diskBytes.isNotEmpty()) {
-                    diskBytes
-                } else {
-                    val activeFetcher = fetcher ?: defaultFetcher
-                    val response = activeFetcher.fetchImageData(resolved, MAX_IMAGE_BYTES)
-                    if (response.data.isEmpty()) {
-                        return@withContext FyreImageLoadState.Failure("Empty image response.")
-                    }
-                    writeToDiskCache(resolved, response.data)
-                    response.data
+        while (true) {
+            val ownDeferred = CompletableDeferred<FyreImageLoadState>()
+            val existing = inFlight.putIfAbsent(resolved, ownDeferred)
+            if (existing != null) {
+                try {
+                    return existing.await()
+                } catch (c: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw c
+                    // Owner coroutine was cancelled while we are still active; retry cleanly.
+                    cached(resolved)?.let { return FyreImageLoadState.Success(it) }
+                    continue
                 }
+            }
 
-                val bitmap = decodeDownsampledBitmap(rawBytes, maxPixelDimension)
-                    ?: return@withContext FyreImageLoadState.Failure("Unable to decode image bitmap.")
-                val imageBitmap = bitmap.asImageBitmap()
-                putCached(resolved, imageBitmap)
-                FyreImageLoadState.Success(imageBitmap)
-            } catch (e: Exception) {
-                FyreImageLoadState.Failure(e.message ?: e::class.simpleName ?: "Image load failed.")
+            try {
+                val result = withContext(ioDispatcher) {
+                    try {
+                        // 1. Check warm disk cache before network fetch
+                        val diskBytes = readFromDiskCache(resolved)
+                        val rawBytes = if (diskBytes != null && diskBytes.isNotEmpty()) {
+                            diskBytes
+                        } else {
+                            val activeFetcher = fetcher ?: defaultFetcher
+                            val response = activeFetcher.fetchImageData(resolved, MAX_IMAGE_BYTES)
+                            if (response.data.isEmpty()) {
+                                return@withContext FyreImageLoadState.Failure("Empty image response.")
+                            }
+                            writeToDiskCache(resolved, response.data)
+                            response.data
+                        }
+
+                        val bitmap = decodeDownsampledBitmap(rawBytes, maxPixelDimension)
+                            ?: return@withContext FyreImageLoadState.Failure("Unable to decode image bitmap.")
+                        val imageBitmap = bitmap.asImageBitmap()
+                        putCached(resolved, imageBitmap)
+                        FyreImageLoadState.Success(imageBitmap)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (e: Exception) {
+                        FyreImageLoadState.Failure(e.message ?: e::class.simpleName ?: "Image load failed.")
+                    }
+                }
+                ownDeferred.complete(result)
+                return result
+            } catch (c: CancellationException) {
+                ownDeferred.cancel(c)
+                throw c
+            } catch (t: Throwable) {
+                val failure = FyreImageLoadState.Failure(t.message ?: t::class.simpleName ?: "Image load failed.")
+                ownDeferred.complete(failure)
+                return failure
+            } finally {
+                inFlight.remove(resolved, ownDeferred)
             }
         }
     }
@@ -165,11 +206,19 @@ class FyreImageLoader(
         if (bytes.size > MAX_IMAGE_BYTES) return
         try {
             dir.mkdirs()
-            val tmp = File(dir, "${file.name}.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(file)) {
-                file.writeBytes(bytes)
-                tmp.delete()
+            val tmp = File(dir, "${file.name}.${UUID.randomUUID()}.tmp")
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(file)) {
+                    file.writeBytes(bytes)
+                }
+            } finally {
+                if (tmp.exists()) {
+                    try {
+                        tmp.delete()
+                    } catch (_: Throwable) {
+                    }
+                }
             }
             pruneDiskCacheIfNeeded(dir)
         } catch (_: Throwable) {
@@ -196,7 +245,7 @@ class FyreImageLoader(
         return File(dir, "img-$hex.bin")
     }
 
-    private fun resolveURL(rawURL: String, baseURL: String?): String? {
+    fun resolveURL(rawURL: String, baseURL: String? = null): String? {
         val trimmed = rawURL.trim()
         if (trimmed.isEmpty()) return null
         if (baseURL.isNullOrBlank()) return trimmed

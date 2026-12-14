@@ -22,8 +22,12 @@ import dev.fyre.bridge.FyreClipboardCapability
 import dev.fyre.bridge.FyreFilePickerCapability
 import dev.fyre.bridge.FyreHapticsCapability
 import dev.fyre.bridge.FyreShareCapability
+import dev.fyre.jetpack.core.dispatchInlineOrPost
+import dev.fyre.jetpack.core.resolveSafeMainDispatcher
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -39,6 +43,7 @@ import kotlin.coroutines.resume
 class AndroidClipboardCapability private constructor(
     override val capabilityID: String,
     private val appContext: Context?,
+    private val mainDispatcher: CoroutineDispatcher,
     private val customRead: (suspend () -> String?)?,
     private val customWrite: (suspend (String) -> Boolean)?,
 ) : FyreClipboardCapability {
@@ -46,9 +51,11 @@ class AndroidClipboardCapability private constructor(
     constructor(
         context: Context? = null,
         capabilityID: String = FyreCapabilityID.CLIPBOARD,
+        mainDispatcher: CoroutineDispatcher = resolveSafeMainDispatcher(),
     ) : this(
         capabilityID = capabilityID,
         appContext = context?.applicationContext ?: context,
+        mainDispatcher = mainDispatcher,
         customRead = null,
         customWrite = null,
     )
@@ -60,6 +67,7 @@ class AndroidClipboardCapability private constructor(
     ) : this(
         capabilityID = capabilityID,
         appContext = null,
+        mainDispatcher = resolveSafeMainDispatcher(),
         customRead = read,
         customWrite = write,
     )
@@ -67,22 +75,26 @@ class AndroidClipboardCapability private constructor(
     override suspend fun readString(): String? {
         customRead?.let { return it() }
         val ctx = appContext ?: return null
-        return runCatching {
-            val manager = ctx.getSystemService(ClipboardManager::class.java) ?: return null
-            val clip = manager.primaryClip ?: return null
-            if (clip.itemCount <= 0) return null
-            clip.getItemAt(0)?.coerceToText(ctx)?.toString()
-        }.getOrNull()
+        return withContext(mainDispatcher) {
+            runCatching {
+                val manager = ctx.getSystemService(ClipboardManager::class.java) ?: return@withContext null
+                val clip = manager.primaryClip ?: return@withContext null
+                if (clip.itemCount <= 0) return@withContext null
+                clip.getItemAt(0)?.coerceToText(ctx)?.toString()
+            }.getOrNull()
+        }
     }
 
     override suspend fun writeString(value: String): Boolean {
         customWrite?.let { return it(value) }
         val ctx = appContext ?: return false
-        return runCatching {
-            val manager = ctx.getSystemService(ClipboardManager::class.java) ?: return false
-            manager.setPrimaryClip(ClipData.newPlainText("Fyre", value))
-            true
-        }.getOrDefault(false)
+        return withContext(mainDispatcher) {
+            runCatching {
+                val manager = ctx.getSystemService(ClipboardManager::class.java) ?: return@withContext false
+                manager.setPrimaryClip(ClipData.newPlainText("Fyre", value))
+                true
+            }.getOrDefault(false)
+        }
     }
 }
 
@@ -102,13 +114,16 @@ data class FyreFilePickerRequest(
  * `rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument / OpenMultipleDocuments)`
  * inside [dev.fyre.jetpack.core.FyreView], with deterministic cancellation and shutdown teardown.
  */
-class AndroidFilePickerCoordinator {
+class AndroidFilePickerCoordinator(
+    private val mainDispatcher: CoroutineDispatcher = resolveSafeMainDispatcher(),
+) {
     private data class QueuedEntry(
         val request: FyreFilePickerRequest,
         val continuation: CancellableContinuation<List<String>>,
     )
 
     private val lock = Any()
+    private var activeRequestInternal: FyreFilePickerRequest? = null
     private var activeContinuation: CancellableContinuation<List<String>>? = null
     private val pendingQueue = ArrayDeque<QueuedEntry>()
     private var isInvalidated: Boolean = false
@@ -127,13 +142,15 @@ class AndroidFilePickerCoordinator {
             allowsMultipleSelection = multiple,
         )
         return suspendCancellableCoroutine { cont ->
+            var shouldPublish = false
             val rejected = synchronized(lock) {
                 if (isInvalidated) {
                     true
                 } else {
-                    if (activeRequest == null) {
-                        activeRequest = request
+                    if (activeRequestInternal == null) {
+                        activeRequestInternal = request
                         activeContinuation = cont
+                        shouldPublish = true
                     } else {
                         pendingQueue.addLast(QueuedEntry(request, cont))
                     }
@@ -144,6 +161,9 @@ class AndroidFilePickerCoordinator {
                 if (cont.isActive) cont.resume(emptyList())
                 return@suspendCancellableCoroutine
             }
+            if (shouldPublish) {
+                publishActiveRequest()
+            }
             cont.invokeOnCancellation {
                 cancelRequest(request.id)
             }
@@ -152,13 +172,18 @@ class AndroidFilePickerCoordinator {
 
     /** Completes [requestId] with selected content URI strings and promotes the next queued request. */
     fun completeRequest(requestId: String, uriStrings: List<String>) {
+        var changed = false
         val contToResume: CancellableContinuation<List<String>>? = synchronized(lock) {
-            if (activeRequest?.id != requestId) return
+            if (activeRequestInternal?.id != requestId) return
             val cont = activeContinuation
-            activeRequest = null
+            activeRequestInternal = null
             activeContinuation = null
             promoteNextLocked()
+            changed = true
             cont
+        }
+        if (changed) {
+            publishActiveRequest()
         }
         if (contToResume != null && contToResume.isActive) {
             contToResume.resume(uriStrings)
@@ -167,12 +192,14 @@ class AndroidFilePickerCoordinator {
 
     /** Cancels an active or queued request cleanly with `emptyList()`. */
     fun cancelRequest(requestId: String) {
+        var changed = false
         val contToResume: CancellableContinuation<List<String>>? = synchronized(lock) {
-            if (activeRequest?.id == requestId) {
+            if (activeRequestInternal?.id == requestId) {
                 val cont = activeContinuation
-                activeRequest = null
+                activeRequestInternal = null
                 activeContinuation = null
                 promoteNextLocked()
+                changed = true
                 cont
             } else {
                 val iter = pendingQueue.iterator()
@@ -188,6 +215,9 @@ class AndroidFilePickerCoordinator {
                 found
             }
         }
+        if (changed) {
+            publishActiveRequest()
+        }
         if (contToResume != null && contToResume.isActive) {
             contToResume.resume(emptyList())
         }
@@ -199,12 +229,13 @@ class AndroidFilePickerCoordinator {
         synchronized(lock) {
             isInvalidated = true
             activeContinuation?.let(toResume::add)
-            activeRequest = null
+            activeRequestInternal = null
             activeContinuation = null
             while (pendingQueue.isNotEmpty()) {
                 toResume.add(pendingQueue.removeFirst().continuation)
             }
         }
+        publishActiveRequest()
         for (cont in toResume) {
             if (cont.isActive) cont.resume(emptyList())
         }
@@ -214,9 +245,18 @@ class AndroidFilePickerCoordinator {
         while (pendingQueue.isNotEmpty()) {
             val next = pendingQueue.removeFirst()
             if (next.continuation.isActive) {
-                activeRequest = next.request
+                activeRequestInternal = next.request
                 activeContinuation = next.continuation
                 return
+            }
+        }
+    }
+
+    private fun publishActiveRequest() {
+        dispatchInlineOrPost(mainDispatcher) {
+            val snapshot = synchronized(lock) { activeRequestInternal }
+            if (activeRequest != snapshot) {
+                activeRequest = snapshot
             }
         }
     }
@@ -411,6 +451,7 @@ enum class FyreHapticKind(val wireValue: String) {
 class AndroidHapticsCapability private constructor(
     override val capabilityID: String,
     private val appContext: Context?,
+    private val mainDispatcher: CoroutineDispatcher,
     private val customPerform: (suspend (FyreHapticKind) -> Unit)?,
 ) : FyreHapticsCapability {
 
@@ -419,9 +460,11 @@ class AndroidHapticsCapability private constructor(
     constructor(
         context: Context? = null,
         capabilityID: String = FyreCapabilityID.HAPTICS,
+        mainDispatcher: CoroutineDispatcher = resolveSafeMainDispatcher(),
     ) : this(
         capabilityID = capabilityID,
         appContext = context?.applicationContext ?: context,
+        mainDispatcher = mainDispatcher,
         customPerform = null,
     )
 
@@ -431,6 +474,7 @@ class AndroidHapticsCapability private constructor(
     ) : this(
         capabilityID = capabilityID,
         appContext = null,
+        mainDispatcher = resolveSafeMainDispatcher(),
         customPerform = perform,
     )
 
@@ -451,9 +495,11 @@ class AndroidHapticsCapability private constructor(
                     HapticFeedbackType.LongPress
                 else -> HapticFeedbackType.TextHandleMove
             }
-            try {
-                feedback.performHapticFeedback(type)
-            } catch (_: Throwable) {
+            withContext(mainDispatcher) {
+                try {
+                    feedback.performHapticFeedback(type)
+                } catch (_: Throwable) {
+                }
             }
             return
         }

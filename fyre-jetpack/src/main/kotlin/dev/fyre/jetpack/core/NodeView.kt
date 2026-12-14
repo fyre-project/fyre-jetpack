@@ -19,12 +19,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -51,6 +56,15 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
+import dev.fyre.bridge.FyreFontStyle
+import dev.fyre.bridge.FyreFontWeight
+import dev.fyre.bridge.FyreInteractionStates
 import dev.fyre.bridge.FyreKeyModifiers
 import dev.fyre.bridge.FyreNodeKind
 import dev.fyre.bridge.FyreRect
@@ -68,6 +82,132 @@ private val NON_VISUAL_METADATA_TAGS = setOf(
     "script",
     "style",
 )
+
+private val FOCUSABLE_INTERACTIVE_TAGS = setOf(
+    "Button",
+    "FilledTonalButton",
+    "OutlinedButton",
+    "TextButton",
+    "ElevatedButton",
+    "IconButton",
+    "FloatingActionButton",
+    "SmallFloatingActionButton",
+    "LargeFloatingActionButton",
+    "ExtendedFloatingActionButton",
+    "TextField",
+    "OutlinedTextField",
+    "Checkbox",
+    "Switch",
+    "RadioButton",
+    "Slider",
+    "RangeSlider",
+    "FilterChip",
+    "AssistChip",
+    "InputChip",
+    "SuggestionChip",
+    "SegmentedButton",
+    "Stepper",
+    "DatePicker",
+    "ColorPicker",
+    "NavigationLink",
+    "NavigationBarItem",
+    "NavigationRailItem",
+    "NavigationDrawerItem",
+    "DropdownMenuItem",
+    "Tab",
+    "ListItem",
+    "DisclosureGroup",
+    "Card",
+    "ElevatedCard",
+    "OutlinedCard",
+)
+
+private val TEXT_FIELD_TAGS = setOf("TextField", "OutlinedTextField")
+
+/** Resolves a merged Compose [TextStyle] applying [FyreResolvedStyle.textStyle] overrides on top of [LocalTextStyle]. */
+@Composable
+fun resolveMergedTextStyle(resolvedStyle: FyreResolvedStyle): TextStyle {
+    val base = LocalTextStyle.current
+    val ts = resolvedStyle.textStyle
+    if (!ts.hasAny) return base
+
+    val fontRegistry = LocalFyreEngine.current?.fontRegistry
+    val fontRevision = fontRegistry?.fontRevision ?: 0L
+    val resolvedFontFamily = remember(ts.fontFamilyName, ts.fontWeight, ts.fontStyle, fontRevision) {
+        resolveStyleFontFamily(
+            name = ts.fontFamilyName,
+            weight = ts.fontWeight,
+            style = ts.fontStyle,
+            registry = fontRegistry,
+        )
+    }
+
+    return base.merge(
+        TextStyle(
+            color = ts.color ?: Color.Unspecified,
+            fontSize = ts.fontSize ?: TextUnit.Unspecified,
+            fontWeight = ts.fontWeight,
+            fontStyle = ts.fontStyle,
+            fontFamily = resolvedFontFamily,
+            letterSpacing = ts.letterSpacing ?: TextUnit.Unspecified,
+            textDecoration = ts.textDecoration,
+            textAlign = ts.textAlign ?: TextAlign.Unspecified,
+            lineHeight = ts.lineHeight ?: TextUnit.Unspecified,
+        ),
+    )
+}
+
+/** Applies [FyreResolvedStyle.textStyle] via [ProvideTextStyle] (and [LocalContentColor] when `color` is set). */
+@Composable
+fun ApplyResolvedTextStyle(
+    resolvedStyle: FyreResolvedStyle,
+    content: @Composable () -> Unit,
+) {
+    val ts = resolvedStyle.textStyle
+    if (!ts.hasAny) {
+        content()
+        return
+    }
+    val merged = resolveMergedTextStyle(resolvedStyle)
+    if (ts.color != null) {
+        CompositionLocalProvider(LocalContentColor provides ts.color) {
+            ProvideTextStyle(value = merged, content = content)
+        }
+    } else {
+        ProvideTextStyle(value = merged, content = content)
+    }
+}
+
+private fun resolveStyleFontFamily(
+    name: String?,
+    weight: FontWeight?,
+    style: FontStyle?,
+    registry: FyreFontRegistry?,
+): FontFamily? {
+    val trimmed = name?.trim()?.trim('"', '\'')?.trim() ?: return null
+    if (trimmed.isEmpty()) return null
+    val bridgeWeight = when (weight?.weight ?: 400) {
+        in 0..149 -> FyreFontWeight.THIN
+        in 150..249 -> FyreFontWeight.EXTRA_LIGHT
+        in 250..349 -> FyreFontWeight.LIGHT
+        in 350..449 -> FyreFontWeight.REGULAR
+        in 450..549 -> FyreFontWeight.MEDIUM
+        in 550..649 -> FyreFontWeight.SEMI_BOLD
+        in 650..749 -> FyreFontWeight.BOLD
+        in 750..849 -> FyreFontWeight.EXTRA_BOLD
+        else -> FyreFontWeight.BLACK
+    }
+    val bridgeStyle = if (style == FontStyle.Italic) FyreFontStyle.ITALIC else FyreFontStyle.NORMAL
+    registry?.resolve(trimmed, bridgeWeight, bridgeStyle)?.let { return it }
+    return when (trimmed.lowercase()) {
+        "sans", "sans-serif", "sansserif" -> FontFamily.SansSerif
+        "serif" -> FontFamily.Serif
+        "mono", "monospace", "courier" -> FontFamily.Monospace
+        "cursive" -> FontFamily.Cursive
+        "default", "system" -> FontFamily.Default
+        else -> null
+    }
+}
 
 /**
  * Central fault-isolated renderer translating any live [FyreNode] into its Jetpack Compose
@@ -372,57 +512,86 @@ fun NodeView(
     }
 
     if (activeSession != null) {
-        val focusRequester = remember(node.id) { FocusRequester() }
-        val focusedNodeId = activeSession.store.focusedNodeID
-        LaunchedEffect(node.id, focusedNodeId) {
-            if (focusedNodeId == node.id) {
-                try {
-                    focusRequester.requestFocus()
-                } catch (_: Throwable) {
-                }
-            }
+        val isFocusEligible = tag in FOCUSABLE_INTERACTIVE_TAGS ||
+            node.explicitID != null ||
+            resolvedStyle.isFocusable ||
+            resolvedStyle.clickableEnabled != null ||
+            eventConfig.submitEventName != null ||
+            node.attributeValue("tabindex") != null
+
+        // Isolate focus recompositions to O(1) affected nodes via derivedStateOf.
+        val isFocusedTarget by remember(node.id, activeSession) {
+            derivedStateOf { activeSession.store.focusedNodeID == node.id }
         }
 
-        var wasFocused by remember(node.id) { mutableStateOf(false) }
-        finalModifier = finalModifier
-            .focusRequester(focusRequester)
-            .onFocusChanged { focusState ->
-                val nowFocused = focusState.isFocused
-                if (nowFocused != wasFocused) {
-                    wasFocused = nowFocused
-                    if (nowFocused) {
-                        activeSession.dispatchFocus(node)
-                    } else if (activeSession.store.focusedNodeID == node.id) {
-                        activeSession.dispatchFocus(null)
+        if (isFocusEligible || isFocusedTarget) {
+            val focusRequester = remember(node.id) { FocusRequester() }
+            LaunchedEffect(node.id, isFocusedTarget) {
+                if (isFocusedTarget) {
+                    try {
+                        focusRequester.requestFocus()
+                    } catch (_: Throwable) {
                     }
                 }
             }
-            .onKeyEvent { keyEvent ->
-                val isDown = when (keyEvent.type) {
-                    KeyEventType.KeyDown -> true
-                    KeyEventType.KeyUp -> false
-                    else -> return@onKeyEvent false
-                }
-                var mods = FyreKeyModifiers.NONE
-                if (keyEvent.isShiftPressed) mods += FyreKeyModifiers.SHIFT
-                if (keyEvent.isCtrlPressed) mods += FyreKeyModifiers.CONTROL
-                if (keyEvent.isAltPressed) mods += FyreKeyModifiers.ALT
-                if (keyEvent.isMetaPressed) mods += FyreKeyModifiers.META
 
-                val keyLabel = keyEvent.key.toString().removePrefix("Key: ")
-                activeSession.dispatchKey(
-                    node = node,
-                    key = keyLabel,
-                    code = keyLabel,
-                    isDown = isDown,
-                    modifiers = mods,
-                )
-                if (isDown && (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)) {
-                    effectiveSubmit?.invoke()
+            var wasFocused by remember(node.id) { mutableStateOf(false) }
+            finalModifier = finalModifier
+                .focusRequester(focusRequester)
+                .onFocusChanged { focusState ->
+                    val nowFocused = focusState.isFocused
+                    if (nowFocused != wasFocused) {
+                        wasFocused = nowFocused
+                        if (nowFocused) {
+                            activeSession.dispatchFocus(node)
+                        } else if (activeSession.store.focusedNodeID == node.id) {
+                            activeSession.dispatchFocus(null)
+                        }
+                    }
                 }
-                false
-            }
-            .pointerInput(node.id, activeSession) {
+                .onKeyEvent { keyEvent ->
+                    if (!wasFocused) return@onKeyEvent false
+                    val isDown = when (keyEvent.type) {
+                        KeyEventType.KeyDown -> true
+                        KeyEventType.KeyUp -> false
+                        else -> return@onKeyEvent false
+                    }
+                    var mods = FyreKeyModifiers.NONE
+                    if (keyEvent.isShiftPressed) mods += FyreKeyModifiers.SHIFT
+                    if (keyEvent.isCtrlPressed) mods += FyreKeyModifiers.CONTROL
+                    if (keyEvent.isAltPressed) mods += FyreKeyModifiers.ALT
+                    if (keyEvent.isMetaPressed) mods += FyreKeyModifiers.META
+
+                    val keyLabel = keyEvent.key.toString().removePrefix("Key: ")
+                    activeSession.dispatchKey(
+                        node = node,
+                        key = keyLabel,
+                        code = keyLabel,
+                        isDown = isDown,
+                        modifiers = mods,
+                    )
+                    if (isDown && (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)) {
+                        val isMultilineTextField = tag in TEXT_FIELD_TAGS && !node.boolAttribute("singleLine", default = true)
+                        if (!isMultilineTextField && effectiveSubmit != null) {
+                            effectiveSubmit.invoke()
+                            return@onKeyEvent true
+                        }
+                    }
+                    false
+                }
+        }
+
+        // Only attach pointer hover listeners to nodes that opt into hover tracking or :hover styles.
+        val needsHoverTracking =
+            node.attributeValue("onHover") != null ||
+                node.attributeValue("onhover") != null ||
+                node.boolAttribute("trackHover", default = false) ||
+                FyreInteractionStates.HOVER in node.interactionStates ||
+                node.style?.contains(":hover", ignoreCase = true) == true ||
+                (activeSession.hasHoverStyles && (node.attributeValue("class") != null || node.explicitID != null))
+
+        if (needsHoverTracking) {
+            finalModifier = finalModifier.pointerInput(node.id, activeSession) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
@@ -434,6 +603,7 @@ fun NodeView(
                     }
                 }
             }
+        }
     }
 
     // Deterministic tree paint order + zIndex geometry backchannel with batched updates & dispose cleanup.
@@ -487,10 +657,20 @@ fun NodeView(
                         activeSession.dispatchCustomEvent(node, refreshEvent)
                     },
                 ) {
-                    renderer(node, finalModifier, resolvedStyle)
+                    CompositionLocalProvider(
+                        LocalFyreBoxScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreColumnScope provides null,
+                    ) {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            renderer(node, finalModifier, resolvedStyle)
+                        }
+                    }
                 }
             } else {
-                renderer(node, finalModifier, resolvedStyle)
+                ApplyResolvedTextStyle(resolvedStyle) {
+                    renderer(node, finalModifier, resolvedStyle)
+                }
             }
         }
     }
@@ -545,7 +725,11 @@ private fun RenderBodyNode(
     val kids = node.renderableNonTemplateChildren()
     val containerModifier = bodyStyle?.modifier ?: modifier
     Box(modifier = containerModifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalFyreBoxScope provides this) {
+        CompositionLocalProvider(
+            LocalFyreBoxScope provides this,
+            LocalFyreRowScope provides null,
+            LocalFyreColumnScope provides null,
+        ) {
             for (child in kids) {
                 key(child.id) {
                     NodeView(node = child)

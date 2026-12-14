@@ -5,6 +5,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Handler
+import android.os.HandlerThread
 import dev.fyre.bridge.FyreCapabilityID
 import dev.fyre.bridge.FyreDeviceMotionSnapshot
 import dev.fyre.bridge.FyreMotionCapability
@@ -86,6 +88,8 @@ class FyreMotionProvider private constructor(
         return suspendCancellableCoroutine { cont ->
             val finished = AtomicBoolean(false)
             val lock = Any()
+            val handlerThread = HandlerThread("fyre-motion-sensor").apply { start() }
+            val sensorHandler = Handler(handlerThread.looper)
             var ax = 0.0
             var ay = 0.0
             var az = 0.0
@@ -152,7 +156,14 @@ class FyreMotionProvider private constructor(
                     }
 
                     if (snapshotToEmit != null && finished.compareAndSet(false, true)) {
-                        manager.unregisterListener(this)
+                        try {
+                            manager.unregisterListener(this)
+                        } catch (_: Throwable) {
+                        }
+                        try {
+                            handlerThread.quitSafely()
+                        } catch (_: Throwable) {
+                        }
                         if (cont.isActive) cont.resume(snapshotToEmit)
                     }
                 }
@@ -160,15 +171,33 @@ class FyreMotionProvider private constructor(
                 override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
             }
 
-            cont.invokeOnCancellation {
-                if (finished.compareAndSet(false, true)) {
+            fun cleanup() {
+                try {
                     manager.unregisterListener(listener)
+                } catch (_: Throwable) {
+                }
+                try {
+                    handlerThread.quitSafely()
+                } catch (_: Throwable) {
                 }
             }
 
-            accelSensor?.let { manager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
-            gyroSensor?.let { manager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
-            rotSensor?.let { manager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
+            cont.invokeOnCancellation {
+                if (finished.compareAndSet(false, true)) {
+                    cleanup()
+                }
+            }
+
+            try {
+                accelSensor?.let { manager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI, sensorHandler) }
+                gyroSensor?.let { manager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI, sensorHandler) }
+                rotSensor?.let { manager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI, sensorHandler) }
+            } catch (_: Throwable) {
+                if (finished.compareAndSet(false, true)) {
+                    cleanup()
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
         }
     }
 }

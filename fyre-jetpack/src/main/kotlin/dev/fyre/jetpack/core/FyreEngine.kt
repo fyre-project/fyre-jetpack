@@ -1,6 +1,7 @@
 package dev.fyre.jetpack.core
 
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -45,6 +46,8 @@ import dev.fyre.jetpack.registry.FyreElementRegistry
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -53,6 +56,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * Resolves `Dispatchers.Main.immediate` on Android while safely falling back to
@@ -62,12 +66,41 @@ internal fun resolveSafeMainDispatcher(): CoroutineDispatcher {
     return try {
         val main = Dispatchers.Main.immediate
         // Probe whether Main dispatcher is actually usable in this JVM environment.
-        main.isDispatchNeeded(kotlin.coroutines.EmptyCoroutineContext)
+        main.isDispatchNeeded(EmptyCoroutineContext)
         main
     } catch (_: Throwable) {
         Dispatchers.Unconfined
     }
 }
+
+/**
+ * Executes [block] inline when [dispatcher] does not require a thread switch (e.g., already on
+ * Android Main or `Dispatchers.Unconfined`), or posts it onto [dispatcher] without allocating a
+ * temporary [CoroutineScope].
+ */
+internal fun dispatchInlineOrPost(dispatcher: CoroutineDispatcher, block: () -> Unit) {
+    val needsDispatch = runCatching {
+        dispatcher.isDispatchNeeded(EmptyCoroutineContext)
+    }.getOrDefault(false)
+    if (!needsDispatch) {
+        block()
+    } else {
+        try {
+            dispatcher.dispatch(EmptyCoroutineContext, Runnable { block() })
+        } catch (_: Throwable) {
+            block()
+        }
+    }
+}
+
+/** Shared non-cancellable cleanup scope for `DisposableEffect.onDispose` and `Activity.onDestroy` teardown. */
+private object FyreTeardownScope {
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+}
+
+private fun isWatchContext(context: Context): Boolean = runCatching {
+    context.packageManager?.hasSystemFeature(PackageManager.FEATURE_WATCH) == true
+}.getOrDefault(false)
 
 /**
  * Primary Jetpack Compose runtime coordinator connecting a [FyreEngineHost] to
@@ -77,24 +110,58 @@ internal fun resolveSafeMainDispatcher(): CoroutineDispatcher {
 class FyreEngine(
     val host: FyreEngineHost,
     val registry: FyreElementRegistry = FyreElementRegistry.standard(),
-    val fontRegistry: FyreFontRegistry = FyreFontRegistry(fetcher = host.fontResourceFetcher),
-    val imageLoader: FyreImageLoader = FyreImageLoader(fetcher = host.imageResourceFetcher),
-    val lifecycleTemplates: FyreLifecycleTemplateStore = FyreLifecycleTemplateStore(),
+    fontRegistry: FyreFontRegistry? = null,
+    imageLoader: FyreImageLoader? = null,
+    lifecycleTemplates: FyreLifecycleTemplateStore? = null,
     val mainDispatcher: CoroutineDispatcher = resolveSafeMainDispatcher(),
     val appContext: Context? = null,
     val devToolsOptions: FyreDevToolsOptions? = null,
     val autoRegisterBuiltInCapabilities: Boolean = true,
 ) : FyreHostDelegate {
 
+    val fontRegistry: FyreFontRegistry = fontRegistry ?: appContext?.let {
+        FyreFontRegistry.forContext(
+            context = it,
+            fetcher = host.fontResourceFetcher,
+            notifyDispatcher = mainDispatcher,
+        )
+    } ?: FyreFontRegistry(
+        fetcher = host.fontResourceFetcher,
+        notifyDispatcher = mainDispatcher,
+    )
+
+    val imageLoader: FyreImageLoader = imageLoader ?: appContext?.let {
+        FyreImageLoader.forContext(
+            context = it,
+            isWear = isWatchContext(it),
+            fetcher = host.imageResourceFetcher,
+        )
+    } ?: FyreImageLoader(fetcher = host.imageResourceFetcher)
+
+    val lifecycleTemplates: FyreLifecycleTemplateStore = lifecycleTemplates ?: appContext?.let {
+        FyreLifecycleTemplateStore.forContext(it)
+    } ?: FyreLifecycleTemplateStore()
+
     val modifierParser: ModifierParser = ModifierParser(registry)
 
     /** Built-in FIFO document picker coordinator wired to `ActivityResultContracts.OpenDocument` in `FyreView`. */
-    val filePickerCoordinator: AndroidFilePickerCoordinator = AndroidFilePickerCoordinator()
+    val filePickerCoordinator: AndroidFilePickerCoordinator = AndroidFilePickerCoordinator(mainDispatcher)
 
     /** Built-in Android haptics provider whose Compose `HapticFeedback` handle is bound by `FyreView`. */
-    val builtInHaptics: AndroidHapticsCapability = AndroidHapticsCapability(appContext)
+    val builtInHaptics: AndroidHapticsCapability = AndroidHapticsCapability(
+        context = appContext,
+        mainDispatcher = mainDispatcher,
+    )
+
+    internal val ioDispatcher: CoroutineDispatcher =
+        if (mainDispatcher === Dispatchers.Unconfined) Dispatchers.Unconfined else Dispatchers.IO
+
+    /** Dispatcher for outgoing host JNI calls so Main never blocks during capability/input callbacks. */
+    internal val hostCallDispatcher: CoroutineDispatcher =
+        if (mainDispatcher === Dispatchers.Unconfined) Dispatchers.Unconfined else Dispatchers.IO
 
     internal val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private val capabilityParentJob = SupervisorJob()
     private val sessions = ConcurrentHashMap<FyreTabID, FyreTabSession>()
     private val sessionLock = Any()
     private val pendingSessionEvents = HashMap<FyreTabID, MutableList<(FyreTabSession) -> Unit>>()
@@ -170,13 +237,13 @@ class FyreEngine(
             start()
         }
         val info = host.startDevTools(options)
-        activeDevToolsInfo = info
+        dispatchOnMain { activeDevToolsInfo = info }
         return info
     }
 
     /** Stops any active DevTools / MCP server and clears [activeDevToolsInfo]. */
     suspend fun stopDevTools() {
-        activeDevToolsInfo = null
+        dispatchOnMain { activeDevToolsInfo = null }
         try {
             host.stopDevTools()
         } catch (_: Throwable) {
@@ -193,6 +260,7 @@ class FyreEngine(
     /** Shuts down all active tabs, cancels pending file pickers, stops DevTools, and shuts down the host. */
     suspend fun shutdown() {
         filePickerCoordinator.cancelAll()
+        capabilityParentJob.cancel()
         if (activeDevToolsInfo != null) {
             stopDevTools()
         }
@@ -222,7 +290,28 @@ class FyreEngine(
         if (host.delegate === this) {
             host.delegate = null
         }
+        fontRegistry.shutdown()
         scope.cancel()
+    }
+
+    /**
+     * Shuts down this engine asynchronously on a non-cancellable teardown scope so Compose
+     * `DisposableEffect.onDispose` and `Activity.onDestroy` teardown completes even after UI
+     * composition scopes are cancelled.
+     */
+    fun shutdownAsync(onComplete: (() -> Unit)? = null) {
+        val dispatcher = if (mainDispatcher === Dispatchers.Unconfined) Dispatchers.Unconfined else Dispatchers.IO
+        FyreTeardownScope.scope.launch(dispatcher) {
+            try {
+                shutdown()
+            } catch (_: Throwable) {
+            } finally {
+                try {
+                    onComplete?.invoke()
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     /** Opens a new [FyreTabSession], starting the engine automatically if not yet started. */
@@ -237,6 +326,7 @@ class FyreEngine(
         val tabID = try {
             host.createTab(initialURL = initialURL, geometry = geometry)
         } catch (t: Throwable) {
+            geometry.close()
             synchronized(sessionLock) {
                 openingTabsCount = maxOf(0, openingTabsCount - 1)
                 if (openingTabsCount == 0) {
@@ -280,6 +370,20 @@ class FyreEngine(
         try {
             host.closeTab(session.tabID)
         } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Closes [session] asynchronously on a non-cancellable teardown scope so Compose
+     * `DisposableEffect.onDispose` reliably tears down tabs without cancellation races.
+     */
+    fun closeTabAsync(session: FyreTabSession) {
+        val dispatcher = if (mainDispatcher === Dispatchers.Unconfined) Dispatchers.Unconfined else Dispatchers.IO
+        FyreTeardownScope.scope.launch(dispatcher) {
+            try {
+                closeTab(session)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -455,7 +559,7 @@ class FyreEngine(
     private fun ensureBuiltInCapabilitiesQueued() {
         val existingIds = queuedCapabilities.map { it.capabilityID }.toSet()
         if (FyreCapabilityID.CLIPBOARD !in existingIds) {
-            queuedCapabilities.add(AndroidClipboardCapability(appContext))
+            queuedCapabilities.add(AndroidClipboardCapability(appContext, mainDispatcher = mainDispatcher))
         }
         if (FyreCapabilityID.FILE_PICKER !in existingIds) {
             queuedCapabilities.add(AndroidFilePickerCapability(filePickerCoordinator))
@@ -480,129 +584,134 @@ class FyreEngine(
             JSONObject()
         }
 
-        val responseJson: String? = runCatching {
-            runBlocking {
-                when (provider) {
-                    is FyreClipboardCapability -> when (method) {
-                        "readString", "read" -> {
-                            val value = provider.readString()
-                            JSONObject().apply { put("value", value ?: JSONObject.NULL) }.toString()
+        val callJob = Job(capabilityParentJob)
+        val responseJson: String? = try {
+            runCatching {
+                runBlocking(callJob) {
+                    when (provider) {
+                        is FyreClipboardCapability -> when (method) {
+                            "readString", "read" -> {
+                                val value = provider.readString()
+                                JSONObject().apply { put("value", value ?: JSONObject.NULL) }.toString()
+                            }
+
+                            "writeString", "write" -> {
+                                val value = payloadObj.optString("value", "")
+                                val ok = provider.writeString(value)
+                                JSONObject().apply { put("ok", ok) }.toString()
+                            }
+
+                            else -> null
                         }
 
-                        "writeString", "write" -> {
-                            val value = payloadObj.optString("value", "")
-                            val ok = provider.writeString(value)
-                            JSONObject().apply { put("ok", ok) }.toString()
-                        }
-
-                        else -> null
-                    }
-
-                    is FyreFilePickerCapability -> when (method) {
-                        "pickFiles", "pick" -> {
-                            val acceptArr = payloadObj.optJSONArray("accept")
-                            val accept = buildList {
-                                if (acceptArr != null) {
-                                    for (i in 0 until acceptArr.length()) {
-                                        add(acceptArr.optString(i))
+                        is FyreFilePickerCapability -> when (method) {
+                            "pickFiles", "pick" -> {
+                                val acceptArr = payloadObj.optJSONArray("accept")
+                                val accept = buildList {
+                                    if (acceptArr != null) {
+                                        for (i in 0 until acceptArr.length()) {
+                                            add(acceptArr.optString(i))
+                                        }
                                     }
                                 }
+                                val multiple = payloadObj.optBoolean("multiple", false)
+                                val files = provider.pickFiles(accept = accept, multiple = multiple)
+                                JSONObject().apply { put("files", JSONArray(files)) }.toString()
                             }
-                            val multiple = payloadObj.optBoolean("multiple", false)
-                            val files = provider.pickFiles(accept = accept, multiple = multiple)
-                            JSONObject().apply { put("files", JSONArray(files)) }.toString()
+
+                            else -> null
                         }
 
-                        else -> null
-                    }
-
-                    is FyreShareCapability -> when (method) {
-                        "share" -> {
-                            val title = payloadObj.optString("title", "").ifEmpty { null }
-                            val text = payloadObj.optString("text", "").ifEmpty { null }
-                            val url = payloadObj.optString("url", "").ifEmpty { null }
-                            val ok = provider.share(title = title, text = text, url = url)
-                            JSONObject().apply { put("ok", ok) }.toString()
-                        }
-
-                        else -> null
-                    }
-
-                    is FyreHapticsCapability -> when (method) {
-                        "trigger", "impact" -> {
-                            val kind = payloadObj.optString("kind", "medium")
-                            provider.trigger(kind)
-                            JSONObject().apply { put("ok", true) }.toString()
-                        }
-
-                        else -> null
-                    }
-
-                    is FyreGeolocationCapability -> when (method) {
-                        "requestCurrentPosition", "getCurrentPosition" -> {
-                            val coords = provider.requestCurrentPosition()
-                            if (coords == null) {
-                                JSONObject().apply { put("coords", JSONObject.NULL) }.toString()
-                            } else {
-                                JSONObject().apply {
-                                    put("latitude", coords.latitude)
-                                    put("longitude", coords.longitude)
-                                    put("accuracy", coords.accuracy)
-                                    coords.altitude?.let { put("altitude", it) }
-                                    coords.altitudeAccuracy?.let { put("altitudeAccuracy", it) }
-                                    coords.heading?.let { put("heading", it) }
-                                    coords.speed?.let { put("speed", it) }
-                                }.toString()
+                        is FyreShareCapability -> when (method) {
+                            "share" -> {
+                                val title = payloadObj.optString("title", "").ifEmpty { null }
+                                val text = payloadObj.optString("text", "").ifEmpty { null }
+                                val url = payloadObj.optString("url", "").ifEmpty { null }
+                                val ok = provider.share(title = title, text = text, url = url)
+                                JSONObject().apply { put("ok", ok) }.toString()
                             }
+
+                            else -> null
                         }
 
-                        else -> null
-                    }
-
-                    is FyreMotionCapability -> when (method) {
-                        "requestCurrentMotion", "sample" -> {
-                            val m = provider.requestCurrentMotion()
-                            if (m == null) {
-                                JSONObject().apply { put("motion", JSONObject.NULL) }.toString()
-                            } else {
-                                JSONObject().apply {
-                                    put("accelerationX", m.accelerationX)
-                                    put("accelerationY", m.accelerationY)
-                                    put("accelerationZ", m.accelerationZ)
-                                    put("rotationRateAlpha", m.rotationRateAlpha)
-                                    put("rotationRateBeta", m.rotationRateBeta)
-                                    put("rotationRateGamma", m.rotationRateGamma)
-                                    put("attitudeRoll", m.attitudeRoll)
-                                    put("attitudePitch", m.attitudePitch)
-                                    put("attitudeYaw", m.attitudeYaw)
-                                    put("timestamp", m.timestamp)
-                                }.toString()
+                        is FyreHapticsCapability -> when (method) {
+                            "trigger", "impact" -> {
+                                val kind = payloadObj.optString("kind", "medium")
+                                provider.trigger(kind)
+                                JSONObject().apply { put("ok", true) }.toString()
                             }
+
+                            else -> null
+                        }
+
+                        is FyreGeolocationCapability -> when (method) {
+                            "requestCurrentPosition", "getCurrentPosition" -> {
+                                val coords = provider.requestCurrentPosition()
+                                if (coords == null) {
+                                    JSONObject().apply { put("coords", JSONObject.NULL) }.toString()
+                                } else {
+                                    JSONObject().apply {
+                                        put("latitude", coords.latitude)
+                                        put("longitude", coords.longitude)
+                                        put("accuracy", coords.accuracy)
+                                        coords.altitude?.let { put("altitude", it) }
+                                        coords.altitudeAccuracy?.let { put("altitudeAccuracy", it) }
+                                        coords.heading?.let { put("heading", it) }
+                                        coords.speed?.let { put("speed", it) }
+                                    }.toString()
+                                }
+                            }
+
+                            else -> null
+                        }
+
+                        is FyreMotionCapability -> when (method) {
+                            "requestCurrentMotion", "sample" -> {
+                                val m = provider.requestCurrentMotion()
+                                if (m == null) {
+                                    JSONObject().apply { put("motion", JSONObject.NULL) }.toString()
+                                } else {
+                                    JSONObject().apply {
+                                        put("accelerationX", m.accelerationX)
+                                        put("accelerationY", m.accelerationY)
+                                        put("accelerationZ", m.accelerationZ)
+                                        put("rotationRateAlpha", m.rotationRateAlpha)
+                                        put("rotationRateBeta", m.rotationRateBeta)
+                                        put("rotationRateGamma", m.rotationRateGamma)
+                                        put("attitudeRoll", m.attitudeRoll)
+                                        put("attitudePitch", m.attitudePitch)
+                                        put("attitudeYaw", m.attitudeYaw)
+                                        put("timestamp", m.timestamp)
+                                    }.toString()
+                                }
+                            }
+
+                            else -> null
+                        }
+
+                        is FyreNotificationCapability -> when (method) {
+                            "requestPermission" -> {
+                                val granted = provider.requestPermission()
+                                JSONObject().apply { put("granted", granted) }.toString()
+                            }
+
+                            "post" -> {
+                                val title = payloadObj.optString("title", "")
+                                val body = payloadObj.optString("body", "")
+                                provider.post(title, body)
+                                JSONObject().apply { put("ok", true) }.toString()
+                            }
+
+                            else -> null
                         }
 
                         else -> null
                     }
-
-                    is FyreNotificationCapability -> when (method) {
-                        "requestPermission" -> {
-                            val granted = provider.requestPermission()
-                            JSONObject().apply { put("granted", granted) }.toString()
-                        }
-
-                        "post" -> {
-                            val title = payloadObj.optString("title", "")
-                            val body = payloadObj.optString("body", "")
-                            provider.post(title, body)
-                            JSONObject().apply { put("ok", true) }.toString()
-                        }
-
-                        else -> null
-                    }
-
-                    else -> null
                 }
-            }
-        }.getOrNull()
+            }.getOrNull()
+        } finally {
+            callJob.cancel()
+        }
 
         return responseJson?.toByteArray(Charsets.UTF_8)
     }
@@ -616,11 +725,16 @@ class FyreEngine(
         val session = sessions[tabId] ?: return null
         val node = session.store.node(nodeId) ?: return null
         val argStr = if (argumentJson.isEmpty()) null else String(argumentJson, Charsets.UTF_8)
-        val result = runCatching {
-            runBlocking {
-                registry.invokeFunction(session, node, functionName, argStr)
-            }
-        }.getOrNull()
+        val callJob = Job(capabilityParentJob)
+        val result = try {
+            runCatching {
+                runBlocking(callJob) {
+                    registry.invokeFunction(session, node, functionName, argStr)
+                }
+            }.getOrNull()
+        } finally {
+            callJob.cancel()
+        }
         return result?.toByteArray(Charsets.UTF_8)
     }
 
@@ -639,14 +753,8 @@ class FyreEngine(
         }
     }
 
-    private fun dispatchOnMain(block: () -> Unit) {
-        if (mainDispatcher === Dispatchers.Unconfined) {
-            block()
-        } else {
-            scope.launch(mainDispatcher) {
-                block()
-            }
-        }
+    internal fun dispatchOnMain(block: () -> Unit) {
+        dispatchInlineOrPost(mainDispatcher, block)
     }
 
     private fun profileToPreferences(profile: FyreClientProfile): FyreUserPreferences =

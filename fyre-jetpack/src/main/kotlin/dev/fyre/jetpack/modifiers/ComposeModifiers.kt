@@ -161,6 +161,20 @@ data class FyreTextStyleOverrides(
     val overflow: TextOverflow? = null,
     val softWrap: Boolean? = null,
 ) {
+    val hasAny: Boolean
+        get() = fontSize != null ||
+            fontWeight != null ||
+            fontStyle != null ||
+            fontFamilyName != null ||
+            color != null ||
+            lineHeight != null ||
+            letterSpacing != null ||
+            textAlign != null ||
+            textDecoration != null ||
+            maxLines != null ||
+            overflow != null ||
+            softWrap != null
+
     companion object {
         val EMPTY = FyreTextStyleOverrides()
     }
@@ -185,6 +199,7 @@ data class FyreResolvedStyle(
     val hasVerticalScroll: Boolean = false,
     val hasHorizontalScroll: Boolean = false,
     val clickableEnabled: Boolean? = null,
+    val isFocusable: Boolean = false,
     val appliedCount: Int = 0,
 ) {
     companion object {
@@ -218,6 +233,7 @@ class FyreStyleBuilder(initialModifier: Modifier = Modifier) {
     var hasVerticalScroll: Boolean = false
     var hasHorizontalScroll: Boolean = false
     var clickableEnabled: Boolean? = null
+    var isFocusable: Boolean = false
     var appliedCount: Int = 0
 
     fun build(): FyreResolvedStyle = FyreResolvedStyle(
@@ -235,6 +251,7 @@ class FyreStyleBuilder(initialModifier: Modifier = Modifier) {
         hasVerticalScroll = hasVerticalScroll,
         hasHorizontalScroll = hasHorizontalScroll,
         clickableEnabled = clickableEnabled,
+        isFocusable = isFocusable,
         appliedCount = appliedCount,
     )
 }
@@ -736,6 +753,7 @@ object ComposeModifiers {
         },
         "focusable" to handler { call, b, ctx ->
             val enabled = findArg(call.arguments, "enabled", 0)?.let { resolveBoolean(it, ctx.node) } ?: true
+            b.isFocusable = enabled
             b.modifier = b.modifier.focusable(enabled = enabled)
             true
         },

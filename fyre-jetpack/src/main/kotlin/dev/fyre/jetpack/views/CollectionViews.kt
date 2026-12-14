@@ -21,6 +21,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.PrimaryTabRow
@@ -28,6 +29,7 @@ import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshotFlow
@@ -38,10 +40,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.fyre.bridge.FyreControlState
 import dev.fyre.bridge.FyreScrollMetrics
+import dev.fyre.jetpack.core.ApplyResolvedTextStyle
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.FyreScrollCommand
+import dev.fyre.jetpack.core.LocalFyreBoxScope
+import dev.fyre.jetpack.core.LocalFyreColumnScope
 import dev.fyre.jetpack.core.LocalFyreIsFrozenSnapshot
 import dev.fyre.jetpack.core.LocalFyreReducedMotion
+import dev.fyre.jetpack.core.LocalFyreRowScope
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseColorString
@@ -141,7 +147,9 @@ object CollectionViews {
                 userScrollEnabled = userScrollEnabled,
             ) {
                 items(items = items, key = { it.id }) { child ->
-                    NodeView(node = child)
+                    LayoutViews.ClearLayoutScopes {
+                        NodeView(node = child)
+                    }
                 }
             }
         }
@@ -173,6 +181,22 @@ object CollectionViews {
                         listState.scrollToItem(0, targetPx)
                     }
                     session.store.consumeScrollCommand(node.id, pendingForSelf.requestID)
+                }
+            }
+            val childIntoView = session?.store?.pendingScrollCommands?.values?.firstOrNull { cmd ->
+                cmd is FyreScrollCommand.ScrollIntoView && items.any { it.id == cmd.nodeID }
+            }
+            LaunchedEffect(childIntoView?.requestID, reducedMotion) {
+                if (childIntoView != null) {
+                    val idx = items.indexOfFirst { it.id == childIntoView.nodeID }
+                    if (idx >= 0) {
+                        if (childIntoView.animated && !reducedMotion) {
+                            listState.animateScrollToItem(idx)
+                        } else {
+                            listState.scrollToItem(idx)
+                        }
+                    }
+                    session.store.consumeScrollCommand(childIntoView.nodeID, childIntoView.requestID)
                 }
             }
 
@@ -211,13 +235,18 @@ object CollectionViews {
                 userScrollEnabled = userScrollEnabled,
             ) {
                 items(items = items, key = { it.id }) { child ->
-                    NodeView(node = child)
+                    LayoutViews.ClearLayoutScopes {
+                        NodeView(node = child)
+                    }
                 }
             }
         }
 
         registry.registerElement("LazyVerticalGrid") { node, modifier, _ ->
+            val session = LocalFyreSession.current
+            val reducedMotion = LocalFyreReducedMotion.current
             val gridState = rememberLazyGridState()
+            val density = LocalDensity.current.density.coerceAtLeast(0.5f)
             val items = node.renderableNonTemplateChildren()
             val columns = parseGridCells(node.attributeValue("columns"))
             val vArr = parseVerticalArrangement(
@@ -231,6 +260,63 @@ object CollectionViews {
             val contentPad = parseDpString(node.attributeValue("contentPadding"))?.let { PaddingValues(it) }
                 ?: PaddingValues(0.dp)
 
+            val pendingForSelf = session?.store?.pendingScrollCommands?.get(node.id)
+            LaunchedEffect(pendingForSelf?.requestID, reducedMotion) {
+                if (pendingForSelf is FyreScrollCommand.ScrollTo) {
+                    val targetPx = (pendingForSelf.y * density).roundToInt().coerceAtLeast(0)
+                    if (pendingForSelf.animated && !reducedMotion) {
+                        gridState.animateScrollToItem(0, targetPx)
+                    } else {
+                        gridState.scrollToItem(0, targetPx)
+                    }
+                    session.store.consumeScrollCommand(node.id, pendingForSelf.requestID)
+                }
+            }
+            val childIntoView = session?.store?.pendingScrollCommands?.values?.firstOrNull { cmd ->
+                cmd is FyreScrollCommand.ScrollIntoView && items.any { it.id == cmd.nodeID }
+            }
+            LaunchedEffect(childIntoView?.requestID, reducedMotion) {
+                if (childIntoView != null) {
+                    val idx = items.indexOfFirst { it.id == childIntoView.nodeID }
+                    if (idx >= 0) {
+                        if (childIntoView.animated && !reducedMotion) {
+                            gridState.animateScrollToItem(idx)
+                        } else {
+                            gridState.scrollToItem(idx)
+                        }
+                    }
+                    session.store.consumeScrollCommand(childIntoView.nodeID, childIntoView.requestID)
+                }
+            }
+            LaunchedEffect(gridState, session) {
+                if (session != null) {
+                    snapshotFlow {
+                        gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+                    }.collect { (index, offsetPx) ->
+                        val layoutInfo = gridState.layoutInfo
+                        val viewportH = layoutInfo.viewportSize.height / density.toDouble()
+                        val viewportW = layoutInfo.viewportSize.width / density.toDouble()
+                        val firstVisible = layoutInfo.visibleItemsInfo.firstOrNull()
+                        val approxRowH = firstVisible?.size?.height ?: 0
+                        val cols = layoutInfo.visibleItemsInfo.map { it.column }.distinct().size.coerceAtLeast(1)
+                        val rowIndex = index / cols
+                        val totalRows = (layoutInfo.totalItemsCount + cols - 1) / cols
+                        val scrollY = (rowIndex * approxRowH + offsetPx) / density.toDouble()
+                        val contentH = (totalRows * approxRowH) / density.toDouble()
+                        session.geometry.updateScrollMetrics(
+                            nodeID = node.id,
+                            metrics = FyreScrollMetrics(
+                                scrollY = scrollY,
+                                contentWidth = viewportW,
+                                contentHeight = maxOf(viewportH, contentH),
+                                viewportWidth = viewportW,
+                                viewportHeight = viewportH,
+                            ),
+                        )
+                    }
+                }
+            }
+
             LazyVerticalGrid(
                 columns = columns,
                 state = gridState,
@@ -240,13 +326,18 @@ object CollectionViews {
                 horizontalArrangement = hArr,
             ) {
                 items(items = items, key = { it.id }) { child ->
-                    NodeView(node = child)
+                    LayoutViews.ClearLayoutScopes {
+                        NodeView(node = child)
+                    }
                 }
             }
         }
 
         registry.registerElement("LazyHorizontalGrid") { node, modifier, _ ->
+            val session = LocalFyreSession.current
+            val reducedMotion = LocalFyreReducedMotion.current
             val gridState = rememberLazyGridState()
+            val density = LocalDensity.current.density.coerceAtLeast(0.5f)
             val items = node.renderableNonTemplateChildren()
             val rows = parseGridCells(node.attributeValue("rows"))
             val hArr = parseHorizontalArrangement(
@@ -260,6 +351,63 @@ object CollectionViews {
             val contentPad = parseDpString(node.attributeValue("contentPadding"))?.let { PaddingValues(it) }
                 ?: PaddingValues(0.dp)
 
+            val pendingForSelf = session?.store?.pendingScrollCommands?.get(node.id)
+            LaunchedEffect(pendingForSelf?.requestID, reducedMotion) {
+                if (pendingForSelf is FyreScrollCommand.ScrollTo) {
+                    val targetPx = (pendingForSelf.x * density).roundToInt().coerceAtLeast(0)
+                    if (pendingForSelf.animated && !reducedMotion) {
+                        gridState.animateScrollToItem(0, targetPx)
+                    } else {
+                        gridState.scrollToItem(0, targetPx)
+                    }
+                    session.store.consumeScrollCommand(node.id, pendingForSelf.requestID)
+                }
+            }
+            val childIntoView = session?.store?.pendingScrollCommands?.values?.firstOrNull { cmd ->
+                cmd is FyreScrollCommand.ScrollIntoView && items.any { it.id == cmd.nodeID }
+            }
+            LaunchedEffect(childIntoView?.requestID, reducedMotion) {
+                if (childIntoView != null) {
+                    val idx = items.indexOfFirst { it.id == childIntoView.nodeID }
+                    if (idx >= 0) {
+                        if (childIntoView.animated && !reducedMotion) {
+                            gridState.animateScrollToItem(idx)
+                        } else {
+                            gridState.scrollToItem(idx)
+                        }
+                    }
+                    session.store.consumeScrollCommand(childIntoView.nodeID, childIntoView.requestID)
+                }
+            }
+            LaunchedEffect(gridState, session) {
+                if (session != null) {
+                    snapshotFlow {
+                        gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+                    }.collect { (index, offsetPx) ->
+                        val layoutInfo = gridState.layoutInfo
+                        val viewportH = layoutInfo.viewportSize.height / density.toDouble()
+                        val viewportW = layoutInfo.viewportSize.width / density.toDouble()
+                        val firstVisible = layoutInfo.visibleItemsInfo.firstOrNull()
+                        val approxColW = firstVisible?.size?.width ?: 0
+                        val rowCount = layoutInfo.visibleItemsInfo.map { it.row }.distinct().size.coerceAtLeast(1)
+                        val colIndex = index / rowCount
+                        val totalCols = (layoutInfo.totalItemsCount + rowCount - 1) / rowCount
+                        val scrollX = (colIndex * approxColW + offsetPx) / density.toDouble()
+                        val contentW = (totalCols * approxColW) / density.toDouble()
+                        session.geometry.updateScrollMetrics(
+                            nodeID = node.id,
+                            metrics = FyreScrollMetrics(
+                                scrollX = scrollX,
+                                contentWidth = maxOf(viewportW, contentW),
+                                contentHeight = viewportH,
+                                viewportWidth = viewportW,
+                                viewportHeight = viewportH,
+                            ),
+                        )
+                    }
+                }
+            }
+
             LazyHorizontalGrid(
                 rows = rows,
                 state = gridState,
@@ -269,7 +417,9 @@ object CollectionViews {
                 verticalArrangement = vArr,
             ) {
                 items(items = items, key = { it.id }) { child ->
-                    NodeView(node = child)
+                    LayoutViews.ClearLayoutScopes {
+                        NodeView(node = child)
+                    }
                 }
             }
         }
@@ -317,7 +467,9 @@ object CollectionViews {
                 userScrollEnabled = userScrollEnabled,
             ) { index ->
                 pages.getOrNull(index)?.let { child ->
-                    NodeView(node = child)
+                    LayoutViews.ClearLayoutScopes {
+                        NodeView(node = child)
+                    }
                 }
             }
         }
@@ -335,9 +487,14 @@ object CollectionViews {
             val containerColor = resolvedStyle.containerColor
                 ?: parseColorString(node.attributeValue("containerColor"))
                 ?: Color.Unspecified
-            val headlineColor = resolvedStyle.contentColor
+            val explicitHeadlineColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("headlineColor"))
-                ?: Color.Unspecified
+            val headlineColor = explicitHeadlineColor
+                ?: if (containerColor != Color.Unspecified) {
+                    LayoutViews.resolveContrastContentColor(containerColor)
+                } else {
+                    Color.Unspecified
+                }
             val elevDp = resolvedStyle.shadowElevation
                 ?: parseDpString(node.attributeValue("shadowElevation"))
                 ?: resolvedStyle.tonalElevation
@@ -350,15 +507,15 @@ object CollectionViews {
 
             ListItem(
                 modifier = modifier,
-                leadingContent = leadingSlot?.let { slot -> { NodeView(slot) } },
-                trailingContent = trailingSlot?.let { slot -> { NodeView(slot) } },
+                leadingContent = leadingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
+                trailingContent = trailingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
                 overlineContent = when {
-                    overlineSlot != null -> ({ NodeView(overlineSlot) })
+                    overlineSlot != null -> ({ LayoutViews.ClearLayoutScopes { NodeView(overlineSlot) } })
                     !overlineText.isNullOrBlank() -> ({ Text(overlineText) })
                     else -> null
                 },
                 supportingContent = when {
-                    supportingSlot != null -> ({ NodeView(supportingSlot) })
+                    supportingSlot != null -> ({ LayoutViews.ClearLayoutScopes { NodeView(supportingSlot) } })
                     !supportingText.isNullOrBlank() -> ({ Text(supportingText) })
                     else -> null
                 },
@@ -368,7 +525,11 @@ object CollectionViews {
                 ),
                 elevation = elevation,
             ) {
-                if (headlineSlot != null) NodeView(headlineSlot) else Text(headlineText)
+                LayoutViews.ClearLayoutScopes {
+                    ApplyResolvedTextStyle(resolvedStyle) {
+                        if (headlineSlot != null) NodeView(headlineSlot) else Text(headlineText)
+                    }
+                }
             }
         }
 
@@ -380,7 +541,7 @@ object CollectionViews {
             RenderTabRow(node = node, modifier = modifier, resolvedStyle = resolvedStyle, secondary = true)
         }
 
-        registry.registerElement("Tab") { node, modifier, _ ->
+        registry.registerElement("Tab") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
             val selected = node.boolAttribute("selected", default = false)
@@ -408,19 +569,25 @@ object CollectionViews {
                 modifier = modifier,
                 enabled = enabled,
                 text = if (textSlot != null || labelText.isNotEmpty()) {
-                    { if (textSlot != null) NodeView(textSlot) else Text(labelText) }
+                    {
+                        LayoutViews.ClearLayoutScopes {
+                            ApplyResolvedTextStyle(resolvedStyle) {
+                                if (textSlot != null) NodeView(textSlot) else Text(labelText)
+                            }
+                        }
+                    }
                 } else {
                     null
                 },
                 icon = when {
-                    iconSlot != null -> ({ NodeView(iconSlot) })
+                    iconSlot != null -> ({ LayoutViews.ClearLayoutScopes { NodeView(iconSlot) } })
                     !iconName.isNullOrBlank() -> ({ RenderMaterialIconByName(iconName, contentDescription = labelText) })
                     else -> null
                 },
             )
         }
 
-        registry.registerElement("GroupBox") { node, modifier, _ ->
+        registry.registerElement("GroupBox") { node, modifier, resolvedStyle ->
             val title = node.attributeValue("title") ?: node.attributeValue("label")
             val labelSlot = node.templateChild("label")
             OutlinedCard(modifier = modifier.fillMaxWidth()) {
@@ -428,23 +595,35 @@ object CollectionViews {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (labelSlot != null) {
-                        NodeView(labelSlot)
-                    } else if (!title.isNullOrBlank()) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    for (child in node.renderableNonTemplateChildren()) {
-                        key(child.id) { NodeView(child) }
+                    CompositionLocalProvider(
+                        LocalFyreColumnScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreBoxScope provides null,
+                    ) {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            if (labelSlot != null) {
+                                NodeView(labelSlot)
+                            } else if (!title.isNullOrBlank()) {
+                                Text(
+                                    text = title,
+                                    style = if (resolvedStyle.textStyle.hasAny) {
+                                        MaterialTheme.typography.titleSmall.merge(LocalTextStyle.current)
+                                    } else {
+                                        MaterialTheme.typography.titleSmall
+                                    },
+                                    color = resolvedStyle.textStyle.color ?: MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            for (child in node.renderableNonTemplateChildren()) {
+                                key(child.id) { NodeView(child) }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        registry.registerElement("Section") { node, modifier, _ ->
+        registry.registerElement("Section") { node, modifier, resolvedStyle ->
             val headerSlot = node.templateChild("header")
             val footerSlot = node.templateChild("footer")
             val headerText = node.attributeValue("header") ?: node.attributeValue("title")
@@ -453,27 +632,39 @@ object CollectionViews {
                 modifier = modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (headerSlot != null) {
-                    NodeView(headerSlot)
-                } else if (!headerText.isNullOrBlank()) {
-                    Text(
-                        text = headerText,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                for (child in node.renderableNonTemplateChildren()) {
-                    key(child.id) { NodeView(child) }
-                }
-                if (footerSlot != null) {
-                    Spacer(Modifier.height(2.dp))
-                    NodeView(footerSlot)
-                } else if (!footerText.isNullOrBlank()) {
-                    Text(
-                        text = footerText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                CompositionLocalProvider(
+                    LocalFyreColumnScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreBoxScope provides null,
+                ) {
+                    ApplyResolvedTextStyle(resolvedStyle) {
+                        if (headerSlot != null) {
+                            NodeView(headerSlot)
+                        } else if (!headerText.isNullOrBlank()) {
+                            Text(
+                                text = headerText,
+                                style = if (resolvedStyle.textStyle.hasAny) {
+                                    MaterialTheme.typography.labelLarge.merge(LocalTextStyle.current)
+                                } else {
+                                    MaterialTheme.typography.labelLarge
+                                },
+                                color = resolvedStyle.textStyle.color ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        for (child in node.renderableNonTemplateChildren()) {
+                            key(child.id) { NodeView(child) }
+                        }
+                        if (footerSlot != null) {
+                            Spacer(Modifier.height(2.dp))
+                            NodeView(footerSlot)
+                        } else if (!footerText.isNullOrBlank()) {
+                            Text(
+                                text = footerText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -510,8 +701,10 @@ object CollectionViews {
                 containerColor = containerColor,
                 contentColor = contentColor,
             ) {
-                for (tab in tabs) {
-                    key(tab.id) { NodeView(tab) }
+                LayoutViews.ClearLayoutScopes {
+                    for (tab in tabs) {
+                        key(tab.id) { NodeView(tab) }
+                    }
                 }
             }
         } else {
@@ -521,8 +714,10 @@ object CollectionViews {
                 containerColor = containerColor,
                 contentColor = contentColor,
             ) {
-                for (tab in tabs) {
-                    key(tab.id) { NodeView(tab) }
+                LayoutViews.ClearLayoutScopes {
+                    for (tab in tabs) {
+                        key(tab.id) { NodeView(tab) }
+                    }
                 }
             }
         }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -23,6 +24,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -108,7 +110,7 @@ class FyreFontRegistry(
     cacheDirectory: File? = null,
     private val fetcher: FyreFontResourceFetcher? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val notifyDispatcher: CoroutineDispatcher? = null,
+    private val notifyDispatcher: CoroutineDispatcher? = resolveSafeMainDispatcher(),
 ) {
     private data class FontFaceEntry(
         val family: String,
@@ -294,6 +296,13 @@ class FyreFontRegistry(
         bumpRevision()
     }
 
+    /** Cancels all in-flight asynchronous font downloads (called by [FyreEngine.shutdown]). */
+    fun shutdown() {
+        clearGeneration.incrementAndGet()
+        inFlightKeys.clear()
+        scope.cancel()
+    }
+
     private fun putEntry(
         family: String,
         fontFamily: FontFamily,
@@ -403,11 +412,19 @@ class FyreFontRegistry(
 
         return try {
             resolvedCacheDir.mkdirs()
-            val tempFile = File(resolvedCacheDir, "${targetFile.name}.tmp")
-            tempFile.writeBytes(data)
-            if (!tempFile.renameTo(targetFile)) {
-                targetFile.writeBytes(data)
-                tempFile.delete()
+            val tempFile = File(resolvedCacheDir, "${targetFile.name}.${UUID.randomUUID()}.tmp")
+            try {
+                tempFile.writeBytes(data)
+                if (!tempFile.renameTo(targetFile)) {
+                    targetFile.writeBytes(data)
+                }
+            } finally {
+                if (tempFile.exists()) {
+                    try {
+                        tempFile.delete()
+                    } catch (_: Throwable) {
+                    }
+                }
             }
             if (expectedGeneration != null && clearGeneration.get() != expectedGeneration) {
                 try {
@@ -449,8 +466,11 @@ class FyreFontRegistry(
     private fun bumpRevision() {
         val dispatcher = notifyDispatcher
         if (dispatcher != null) {
-            CoroutineScope(dispatcher).launch {
-                fontRevision += 1L
+            dispatchInlineOrPost(dispatcher) {
+                try {
+                    fontRevision += 1L
+                } catch (_: Throwable) {
+                }
             }
         } else {
             try {
@@ -541,9 +561,11 @@ class FyreFontRegistry(
         fun forContext(
             context: Context,
             fetcher: FyreFontResourceFetcher? = null,
+            notifyDispatcher: CoroutineDispatcher? = resolveSafeMainDispatcher(),
         ): FyreFontRegistry = FyreFontRegistry(
             cacheDirectory = File(context.cacheDir, "fyre-fonts"),
             fetcher = fetcher,
+            notifyDispatcher = notifyDispatcher,
         )
     }
 }

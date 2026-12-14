@@ -7,14 +7,21 @@ import dev.fyre.bridge.FyreFontStyle
 import dev.fyre.bridge.FyreFontWeight
 import dev.fyre.bridge.FyreLifecyclePresentation
 import dev.fyre.bridge.FyreLifecycleTemplateKind
+import dev.fyre.bridge.FyreNodeID
 import dev.fyre.bridge.FyreNodeKind
 import dev.fyre.bridge.FyreSubtreeNode
 import dev.fyre.bridge.LocalVMLParser
 import dev.fyre.bridge.LocalVMLSerializer
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
+import java.util.UUID
 
 /** Resolution tier in VML 2.0 §5.4 4-Tier Lifecycle Template Cascade. */
 enum class FyreLifecycleTemplateTier {
@@ -39,6 +46,8 @@ data class FyreExtractedHead(
     val fontFaces: List<FyreFontFaceDescriptor> = emptyList(),
     val stylesheetURLs: List<String> = emptyList(),
     val manifestURL: String? = null,
+    val fontFaceEntries: List<Pair<FyreNodeID, FyreFontFaceDescriptor>> = emptyList(),
+    val hasInlineHoverStyles: Boolean = false,
 ) {
     val isEmpty: Boolean
         get() = title == null &&
@@ -74,8 +83,10 @@ object FyreHeadExtractor {
         var title: String? = null
         val templates = LinkedHashMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>()
         val fontFaces = mutableListOf<FyreFontFaceDescriptor>()
+        val fontFaceEntries = mutableListOf<Pair<FyreNodeID, FyreFontFaceDescriptor>>()
         val stylesheetURLs = mutableListOf<String>()
         var manifestURL: String? = null
+        var hasInlineHoverStyles = false
 
         for (child in headNode.children) {
             if (child.kind != FyreNodeKind.ELEMENT && child.kind != FyreNodeKind.TEMPLATE) continue
@@ -109,15 +120,22 @@ object FyreHeadExtractor {
                     val src = child.attributes["src"]?.trim()
                     if (!family.isNullOrEmpty() && !src.isNullOrEmpty()) {
                         val resolvedSrc = resolveURL(src, baseURL)
-                        fontFaces.add(
-                            FyreFontFaceDescriptor(
-                                family = family,
-                                sourceURL = resolvedSrc,
-                                weight = FyreFontWeight.parse(child.attributes["weight"]),
-                                style = FyreFontStyle.parse(child.attributes["fontStyle"] ?: child.attributes["style"]),
-                                display = FyreFontDisplay.parse(child.attributes["display"]),
-                            ),
+                        val descriptor = FyreFontFaceDescriptor(
+                            family = family,
+                            sourceURL = resolvedSrc,
+                            weight = FyreFontWeight.parse(child.attributes["weight"]),
+                            style = FyreFontStyle.parse(child.attributes["fontStyle"] ?: child.attributes["style"]),
+                            display = FyreFontDisplay.parse(child.attributes["display"]),
                         )
+                        fontFaces.add(descriptor)
+                        fontFaceEntries.add(child.id to descriptor)
+                    }
+                }
+
+                "style" -> {
+                    val cssText = collectTextIteratively(child)
+                    if (cssText.contains(":hover", ignoreCase = true)) {
+                        hasInlineHoverStyles = true
                     }
                 }
 
@@ -155,6 +173,8 @@ object FyreHeadExtractor {
             fontFaces = fontFaces,
             stylesheetURLs = stylesheetURLs,
             manifestURL = manifestURL,
+            fontFaceEntries = fontFaceEntries,
+            hasInlineHoverStyles = hasInlineHoverStyles,
         )
     }
 
@@ -262,6 +282,50 @@ class FyreLifecycleTemplateStore(
         }
     }
 
+    /**
+     * Ingests live remote `<head>` lifecycle templates into Tier 1 memory synchronously and
+     * offloads Tier 2 disk persistence onto [ioDispatcher] so Main/Composition never blocks on disk I/O.
+     */
+    fun ingestHeadAsync(
+        extracted: FyreExtractedHead,
+        originURL: String?,
+        scope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) {
+        if (extracted.lifecycleTemplates.isEmpty()) return
+        val origin = originKey(originURL) ?: DEFAULT_LOCAL_ORIGIN
+        val snapshot = LinkedHashMap(extracted.lifecycleTemplates)
+
+        synchronized(lock) {
+            val liveMap = liveByOrigin.getOrPut(origin) { LinkedHashMap() }
+            for ((kind, template) in snapshot) {
+                liveMap[kind] = template.copy(tier = FyreLifecycleTemplateTier.LIVE_REMOTE)
+            }
+        }
+
+        if (cacheDirectory == null) return
+        if (ioDispatcher === Dispatchers.Unconfined) {
+            synchronized(lock) {
+                val diskMap = loadDiskTemplatesLocked(origin)
+                for ((kind, template) in snapshot) {
+                    diskMap[kind] = template.copy(tier = FyreLifecycleTemplateTier.DISK_CACHE)
+                }
+                persistDiskTemplatesLocked(origin, diskMap)
+            }
+            return
+        }
+
+        scope.launch(ioDispatcher) {
+            synchronized(lock) {
+                val diskMap = loadDiskTemplatesLocked(origin)
+                for ((kind, template) in snapshot) {
+                    diskMap[kind] = template.copy(tier = FyreLifecycleTemplateTier.DISK_CACHE)
+                }
+                persistDiskTemplatesLocked(origin, diskMap)
+            }
+        }
+    }
+
     /** Registers Tier 3 app-bundled lifecycle templates parsed from a VML document string. */
     fun registerBundledVML(vml: String): Boolean {
         val parsed = runCatching { LocalVMLParser.parse(vml) }.getOrNull() ?: return false
@@ -306,6 +370,45 @@ class FyreLifecycleTemplateStore(
             }
 
             return bundledTemplates[kind]
+        }
+    }
+
+    /**
+     * Non-blocking in-memory lookup suitable for Compose Composition (zero disk I/O):
+     * checks Tier 1 live templates, already-warmed Tier 2 memory entries, and Tier 3 bundled templates.
+     */
+    fun resolveInMemory(kind: FyreLifecycleTemplateKind, originURL: String?): FyreLifecycleTemplate? {
+        val origin = originKey(originURL) ?: DEFAULT_LOCAL_ORIGIN
+        synchronized(lock) {
+            liveByOrigin[origin]?.get(kind)?.let { return it }
+            diskCacheLoaded[origin]?.get(kind)?.let { return it }
+            return bundledTemplates[kind]
+        }
+    }
+
+    /**
+     * Suspends onto [ioDispatcher] only if Tier 2 disk cache for [originURL] has not yet been
+     * warmed into memory, resolving the full 4-tier cascade without blocking the Main thread.
+     */
+    suspend fun resolveAsync(
+        kind: FyreLifecycleTemplateKind,
+        originURL: String?,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): FyreLifecycleTemplate? {
+        val origin = originKey(originURL) ?: DEFAULT_LOCAL_ORIGIN
+        val needsDiskRead = synchronized(lock) {
+            liveByOrigin[origin]?.get(kind)?.let { return it }
+            if (cacheDirectory == null) {
+                return bundledTemplates[kind]
+            }
+            if (diskCacheLoaded.containsKey(origin)) {
+                return diskCacheLoaded[origin]?.get(kind) ?: bundledTemplates[kind]
+            }
+            true
+        }
+        if (!needsDiskRead) return null
+        return withContext(ioDispatcher) {
+            resolve(kind, originURL)
         }
     }
 
@@ -390,11 +493,19 @@ class FyreLifecycleTemplateStore(
         }
         try {
             dir.mkdirs()
-            val tmp = File(dir, "${file.name}.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(file)) {
-                file.writeBytes(bytes)
-                tmp.delete()
+            val tmp = File(dir, "${file.name}.${UUID.randomUUID()}.tmp")
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(file)) {
+                    file.writeBytes(bytes)
+                }
+            } finally {
+                if (tmp.exists()) {
+                    try {
+                        tmp.delete()
+                    } catch (_: Throwable) {
+                    }
+                }
             }
             enforceOriginMemoryCapLocked()
             pruneDiskOriginsLocked(dir)

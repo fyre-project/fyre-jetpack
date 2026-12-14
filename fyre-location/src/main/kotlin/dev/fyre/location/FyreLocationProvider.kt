@@ -12,9 +12,12 @@ import androidx.core.content.ContextCompat
 import dev.fyre.bridge.FyreCapabilityID
 import dev.fyre.bridge.FyreGeolocationCapability
 import dev.fyre.bridge.FyreGeolocationCoordinates
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
@@ -102,26 +105,34 @@ class FyreLocationProvider private constructor(
     ): FyreGeolocationCoordinates? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return suspendCancellableCoroutine { cont ->
+                val finished = AtomicBoolean(false)
                 val signal = CancellationSignal()
-                cont.invokeOnCancellation { signal.cancel() }
+                cont.invokeOnCancellation {
+                    finished.set(true)
+                    signal.cancel()
+                }
                 val directExecutor = Executor { runnable -> runnable.run() }
                 try {
                     manager.getCurrentLocation(provider, signal, directExecutor) { location ->
-                        if (cont.isActive) {
+                        if (finished.compareAndSet(false, true) && cont.isActive) {
                             cont.resume(location?.let(::toCoordinates))
                         }
                     }
                 } catch (_: SecurityException) {
-                    if (cont.isActive) cont.resume(null)
+                    if (finished.compareAndSet(false, true) && cont.isActive) cont.resume(null)
                 } catch (_: Throwable) {
-                    if (cont.isActive) cont.resume(null)
+                    if (finished.compareAndSet(false, true) && cont.isActive) cont.resume(null)
                 }
             }
         }
-        return try {
-            manager.getLastKnownLocation(provider)?.let(::toCoordinates)
-        } catch (_: SecurityException) {
-            null
+        return withContext(Dispatchers.IO) {
+            try {
+                manager.getLastKnownLocation(provider)?.let(::toCoordinates)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 

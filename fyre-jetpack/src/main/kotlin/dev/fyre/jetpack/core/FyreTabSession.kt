@@ -23,7 +23,6 @@ import dev.fyre.bridge.FyreViewportMetrics
 import dev.fyre.bridge.GeometrySnapshot
 import dev.fyre.bridge.RenderCommit
 import dev.fyre.bridge.RenderOp
-import dev.fyre.jetpack.BuildConfig
 import dev.fyre.jetpack.navigation.NavigationCoordinator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -89,6 +88,10 @@ class FyreTabSession(
     var headStyleURLs: List<String> by mutableStateOf(emptyList())
         private set
 
+    /** True when the active document `<head>` includes inline `:hover` rules or external stylesheets. */
+    var hasHoverStyles: Boolean by mutableStateOf(false)
+        private set
+
     /** FIFO queue of pending modal dialog requests (`alert`, `confirm`, `prompt`). */
     var pendingDialogs: List<FyreDialogRequest> by mutableStateOf(emptyList())
         private set
@@ -116,20 +119,24 @@ class FyreTabSession(
 
     private var historyEntriesCount = 0
     private var currentHistoryIndex = -1
+    private var lastCommittedURL: String? = initialURL
     private var lastViewport: FyreViewportMetrics? = null
     private var lastCSSEnv: FyreCSSEnv? = null
     private var lastReportedVisibility: Boolean? = null
     private var preResetSnapshot: FyreNodeSnapshot? = null
     private var preResetEntryKey: String? = null
     private var layoutNotifyJob: Job? = null
+    private val dispatchedHeadFontFaceKeys = HashSet<String>()
 
     private val diagnosticsListener = FyreDiagnosticsListener { entry ->
-        val updated = if (debugDiagnostics.size >= MAX_SESSION_DIAGNOSTICS) {
-            debugDiagnostics.drop(1) + entry
-        } else {
-            debugDiagnostics + entry
+        engine.dispatchOnMain {
+            val updated = if (debugDiagnostics.size >= MAX_SESSION_DIAGNOSTICS) {
+                debugDiagnostics.drop(1) + entry
+            } else {
+                debugDiagnostics + entry
+            }
+            debugDiagnostics = updated
         }
-        debugDiagnostics = updated
     }
 
     init {
@@ -139,11 +146,13 @@ class FyreTabSession(
     internal fun dispose() {
         layoutNotifyJob?.cancel()
         layoutNotifyJob = null
+        dispatchedHeadFontFaceKeys.clear()
         FyreDiagnostics.removeListener(diagnosticsListener)
+        geometry.close()
     }
 
     private fun launchHostCall(block: suspend () -> Unit) {
-        engine.scope.launch {
+        engine.scope.launch(engine.hostCallDispatcher) {
             try {
                 block()
             } catch (_: Throwable) {
@@ -199,9 +208,8 @@ class FyreTabSession(
         launchHostCall { engine.host.setVisibility(tabID, visible) }
     }
 
-    /** Sets the highlighted node ID for [FyreNodeHighlightOverlay] (DEBUG builds only). */
+    /** Sets the highlighted node ID for [FyreNodeHighlightOverlay]. */
     fun setHighlightedNode(nodeID: FyreNodeID?) {
-        if (!BuildConfig.DEBUG) return
         highlightedNodeID = nodeID
     }
 
@@ -223,6 +231,7 @@ class FyreTabSession(
     fun clearNavigationError() {
         lastNavigationFailure = null
         if (hasRenderedBody) {
+            lastCommittedURL?.let { currentURL = it }
             connectionState = FyreConnectionState.Connected
         } else if (canGoBack) {
             goBack()
@@ -423,6 +432,11 @@ class FyreTabSession(
     ) {
         val cleanName = bindingName.trim().removePrefix("$")
         if (cleanName.isEmpty()) return
+        for (peer in store.nodesReferencingBinding(cleanName)) {
+            if (peer.id != node.id) {
+                if (value == null) peer.removeAttribute(cleanName) else peer.setAttribute(cleanName, value)
+            }
+        }
         dispatchAttributeMutation(
             node = node,
             name = cleanName,
@@ -458,7 +472,7 @@ class FyreTabSession(
     /** Coalesces rapid `onGloballyPositioned` geometry updates into a single batched layout notification. */
     fun scheduleLayoutUpdatedNotification() {
         if (layoutNotifyJob?.isActive == true) return
-        layoutNotifyJob = engine.scope.launch {
+        layoutNotifyJob = engine.scope.launch(engine.hostCallDispatcher) {
             delay(LAYOUT_BATCH_DEBOUNCE_MS)
             try {
                 engine.host.notifyLayoutUpdated(tabID)
@@ -473,11 +487,15 @@ class FyreTabSession(
 
     internal fun onHostCommit(commit: RenderCommit) {
         // Capture outgoing snapshot immediately before ResetDocument replaces the live tree.
-        if (commit.ops.any { it is RenderOp.ResetDocument } && navigation.maxSnapshots > 0) {
-            val currentRoot = store.rootNode
-            if (currentRoot != null) {
-                preResetSnapshot = currentRoot.frozenSnapshot()
-                preResetEntryKey = navigation.activeCommittedEntryKey ?: navigation.activeEntryKey
+        val isDocumentReset = commit.ops.any { it is RenderOp.ResetDocument }
+        if (isDocumentReset) {
+            dispatchedHeadFontFaceKeys.clear()
+            if (navigation.maxSnapshots > 0) {
+                val currentRoot = store.rootNode
+                if (currentRoot != null) {
+                    preResetSnapshot = currentRoot.frozenSnapshot()
+                    preResetEntryKey = navigation.activeCommittedEntryKey ?: navigation.activeEntryKey
+                }
             }
         }
 
@@ -495,18 +513,49 @@ class FyreTabSession(
                 currentTitle = extractedHead.title
             }
             if (extractedHead.lifecycleTemplates.isNotEmpty()) {
-                engine.lifecycleTemplates.ingestHead(extractedHead, originURL = currentURL)
+                engine.lifecycleTemplates.ingestHeadAsync(
+                    extracted = extractedHead,
+                    originURL = currentURL,
+                    scope = engine.scope,
+                    ioDispatcher = engine.ioDispatcher,
+                )
             }
-            for (fontFace in extractedHead.fontFaces) {
-                engine.fontRegistry.register(fontFace, baseURL = currentURL)
+            if (extractedHead.fontFaceEntries.isNotEmpty()) {
+                val baseUrlSnapshot = currentURL
+                for ((nodeID, fontFace) in extractedHead.fontFaceEntries) {
+                    val fontKey = "$nodeID|${fontFace.family}|${fontFace.sourceURL}|${fontFace.weight.numericValue}|${fontFace.style.wireValue}"
+                    if (dispatchedHeadFontFaceKeys.add(fontKey)) {
+                        engine.scope.launch {
+                            val loaded = engine.fontRegistry.loadNow(fontFace, baseURL = baseUrlSnapshot)
+                            val targetNode = store.node(nodeID) ?: return@launch
+                            val detail = JSONObject().apply {
+                                put("family", fontFace.family)
+                                put("src", fontFace.sourceURL ?: "")
+                                put("status", if (loaded) "loaded" else "error")
+                            }.toString()
+                            dispatchCustomEvent(targetNode, if (loaded) "load" else "error", detail)
+                        }
+                    }
+                }
+            } else {
+                for (fontFace in extractedHead.fontFaces) {
+                    engine.fontRegistry.register(fontFace, baseURL = currentURL)
+                }
             }
             if (extractedHead.stylesheetURLs != headStyleURLs) {
                 headStyleURLs = extractedHead.stylesheetURLs
+            }
+            val nextHover = extractedHead.hasInlineHoverStyles
+            if (hasHoverStyles != nextHover) {
+                hasHoverStyles = nextHover
             }
 
             val bodyPresent = detectRenderableBody(root)
             if (bodyPresent) {
                 hasRenderedBody = true
+                if (lastCommittedURL == null && !currentURL.isNullOrBlank()) {
+                    lastCommittedURL = currentURL
+                }
                 if (connectionState is FyreConnectionState.Launch ||
                     connectionState is FyreConnectionState.Connecting ||
                     connectionState is FyreConnectionState.Error
@@ -520,6 +569,7 @@ class FyreTabSession(
 
     internal fun onHostNavigation(event: FyreNavigationEvent) {
         currentURL = event.url
+        lastCommittedURL = event.url
         event.title?.takeIf { it.isNotBlank() }?.let { currentTitle = it }
         lastNavigationFailure = null
 

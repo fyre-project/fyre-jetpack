@@ -1,5 +1,6 @@
 package dev.fyre.showcase
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -28,6 +29,8 @@ import dev.fyre.bridge.FyreTargetPlatform
 import dev.fyre.bridge.LocalVMLMockHost
 import dev.fyre.bridge.RenderOp
 import dev.fyre.jetpack.core.FyreEngine
+import dev.fyre.jetpack.core.FyreReachabilityMonitor
+import dev.fyre.jetpack.core.FyreReachabilitySnapshot
 import dev.fyre.jetpack.core.FyreTabSession
 import dev.fyre.showcase.fixtures.AnimationsFixtures
 import dev.fyre.showcase.fixtures.NavigationFixtures
@@ -38,13 +41,17 @@ import dev.fyre.showcase.fixtures.ShowcaseImageResourceFetcher
 import dev.fyre.showcase.fixtures.VSSFixtures
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.math.ceil
 
 /** Tab selector for the live Source Inspector sheet/panel. */
@@ -62,18 +69,27 @@ enum class InspectorTab(val label: String) {
 class ShowcaseController(
     initialRoute: ShowcaseRoute = ShowcaseRoute.COUNTER,
     mainDispatcher: CoroutineDispatcher? = null,
+    appContext: Context? = null,
 ) {
+    private val resolvedAppContext: Context? = appContext?.applicationContext ?: appContext
+
     val host: LocalVMLMockHost = LocalVMLMockHost().apply {
         fontResourceFetcher = ShowcaseFontResourceFetcher()
         imageResourceFetcher = ShowcaseImageResourceFetcher()
     }
     val engine: FyreEngine = if (mainDispatcher != null) {
-        FyreEngine(host = host, mainDispatcher = mainDispatcher)
+        FyreEngine(host = host, mainDispatcher = mainDispatcher, appContext = resolvedAppContext)
     } else {
-        FyreEngine(host = host)
+        FyreEngine(host = host, appContext = resolvedAppContext)
+    }
+
+    /** Optional OS connectivity monitor automatically wired when [appContext] is provided. */
+    val reachability: FyreReachabilityMonitor? = resolvedAppContext?.let {
+        FyreReachabilityMonitor.forContext(it, mainDispatcher = engine.mainDispatcher)
     }
 
     private val controllerScope = CoroutineScope(SupervisorJob() + engine.mainDispatcher)
+    private var activeBenchmarkJob: Job? = null
 
     val sessionsByRoute: SnapshotStateMap<ShowcaseRoute, FyreTabSession> = mutableStateMapOf()
 
@@ -244,8 +260,9 @@ class ShowcaseController(
         return session
     }
 
-    /** Reloads the currently selected route's tab session. */
+    /** Reloads the currently selected route's tab session and resets its local demo state. */
     suspend fun reloadCurrentRoute() {
+        resetStateForRoute(selectedRoute)
         val session = sessionsByRoute[selectedRoute] ?: openRoute(selectedRoute)
         session.reload()
     }
@@ -253,6 +270,109 @@ class ShowcaseController(
     /** Joins any in-flight font download coroutine launched by `/typography` buttons (useful in tests). */
     suspend fun awaitPendingFontLoad() {
         activeFontLoadJob?.join()
+    }
+
+    /** Joins any in-flight asynchronous `/benchmark` burst coroutine (useful in tests). */
+    suspend fun awaitPendingBenchmark() {
+        activeBenchmarkJob?.join()
+    }
+
+    private fun resetStateForRoute(route: ShowcaseRoute) {
+        when (route) {
+            ShowcaseRoute.COUNTER -> {
+                counterValue = 0
+                counterInteractions = 0
+                counterHistory.clear()
+            }
+
+            ShowcaseRoute.DEVICE_NATIVE -> {
+                deviceNativeActionCount = 0
+            }
+
+            ShowcaseRoute.TYPOGRAPHY -> {
+                activeFontLoadJob?.cancel()
+                activeFontLoadJob = null
+                fontLoadGeneration += 1L
+                customFontURLText = ""
+            }
+
+            ShowcaseRoute.VSS_STYLESHEETS -> {
+                vssCompact = false
+                vssHighlighted = false
+                vssReset = false
+                vssThemeIndex = 0
+                vssPadIndex = 1
+            }
+
+            ShowcaseRoute.FORMS -> {
+                formName = "Ada Lovelace"
+                formNote = "VML"
+                formLiveSync = true
+                formTerms = true
+                formPlan = "Pro"
+                formVolume = 65
+            }
+
+            ShowcaseRoute.INDICATORS -> {
+                indicatorProgress = 0.65
+                indicatorBadgeCount = 3
+            }
+
+            ShowcaseRoute.COLLECTIONS -> {
+                collectionsTabIndex = 0
+                collectionsFilterCoreOnly = false
+            }
+
+            ShowcaseRoute.GRAPHICS_AND_EFFECTS -> {
+                gfxRotationDegrees = 0
+                gfxScalePercent = 100
+                gfxAlphaPercent = 100
+            }
+
+            ShowcaseRoute.ANIMATIONS -> {
+                animRaceFinished = false
+                animWaveLifted = false
+                animCardFlipped = false
+                animHeroExpanded = false
+                animKeyframeTrigger = 0
+                animPhasePlaying = true
+                animCounterValue = 128
+                animBannerVisible = true
+            }
+
+            ShowcaseRoute.NAVIGATION -> {
+                navSheetPings = 0
+                navCoverPings = 0
+            }
+
+            ShowcaseRoute.LIFECYCLE_AND_PWA -> {
+                lifecycleCounterValue = 0
+            }
+
+            ShowcaseRoute.RESILIENCY_LAB -> {
+                injectedFaultNodeIDs.clear()
+                onMain { resiliencyInjectedCount = 0 }
+            }
+
+            ShowcaseRoute.BENCHMARK -> {
+                activeBenchmarkJob?.cancel()
+                activeBenchmarkJob = null
+                synchronized(benchmarkSamplesMs) { benchmarkSamplesMs.clear() }
+                onMain {
+                    benchmarkP50Ms = null
+                    benchmarkP95Ms = null
+                    benchmarkBurstCount = 0
+                    benchmarkTotalOps = 0
+                    latestCommitLatencyMs = null
+                    isRunningBenchmark = false
+                }
+            }
+
+            ShowcaseRoute.BUTTONS_AND_CHIPS,
+            ShowcaseRoute.LAYOUT_AND_GRIDS,
+            ShowcaseRoute.IMAGES_AND_MEDIA,
+            -> Unit
+        }
     }
 
     /** Returns the source text currently shown in the Source Inspector for [tab]. */
@@ -323,6 +443,7 @@ class ShowcaseController(
     suspend fun setOfflineMode(offline: Boolean) {
         isOfflineSimulated = offline
         host.setSimulatedOffline(offline)
+        reachability?.statusOverride = if (offline) FyreReachabilitySnapshot.OFFLINE else null
         engine.setNetworkReachability(
             FyreReachabilityState(
                 isConnected = !offline,
@@ -371,9 +492,25 @@ class ShowcaseController(
 
     fun runBenchmarkBurst(tabIDOverride: FyreTabID? = null, burstRepeats: Int = 1) {
         val tabID = tabIDOverride ?: sessionsByRoute[ShowcaseRoute.BENCHMARK]?.tabID ?: return
+        if (engine.mainDispatcher === Dispatchers.Unconfined) {
+            executeBenchmarkBurstSync(tabID, burstRepeats)
+            return
+        }
+        if (activeBenchmarkJob?.isActive == true) return
+        onMain { isRunningBenchmark = true }
+        activeBenchmarkJob = controllerScope.launch(Dispatchers.Default) {
+            try {
+                executeBenchmarkBurstSync(tabID, burstRepeats)
+            } finally {
+                onMain { isRunningBenchmark = false }
+            }
+        }
+    }
+
+    private fun executeBenchmarkBurstSync(tabID: FyreTabID, burstRepeats: Int) {
         val root = host.nodeSnapshot(tabID) ?: return
 
-        isRunningBenchmark = true
+        onMain { isRunningBenchmark = true }
         try {
             val rowTargets = ArrayList<Pair<FyreNodeID, Boolean>>(RuntimeFixtures.BENCHMARK_ROW_COUNT)
             for (i in 0 until RuntimeFixtures.BENCHMARK_ROW_COUNT) {
@@ -386,8 +523,14 @@ class ShowcaseController(
                 }
             }
 
+            var bursts = benchmarkBurstCount
+            var totalOps = benchmarkTotalOps
+            var lastElapsedMs: Double? = null
+            var lastP50: Double? = null
+            var lastP95: Double? = null
+
             repeat(burstRepeats.coerceAtLeast(1)) {
-                val nextBurst = benchmarkBurstCount + 1
+                val nextBurst = bursts + 1
                 for (round in 1..RuntimeFixtures.BENCHMARK_ROUNDS_PER_BURST) {
                     val ops = ArrayList<RenderOp>(rowTargets.size)
                     for ((idx, target) in rowTargets.withIndex()) {
@@ -399,45 +542,59 @@ class ShowcaseController(
                         }
                     }
                     val elapsedMs = emitTimedOps(tabID, ops)
-                    recordBenchmarkSample(elapsedMs)
+                    lastElapsedMs = elapsedMs
+                    val (p50, p95) = recordBenchmarkSample(elapsedMs)
+                    lastP50 = p50
+                    lastP95 = p95
                 }
-                benchmarkBurstCount = nextBurst
-                benchmarkTotalOps += RuntimeFixtures.BENCHMARK_OPS_PER_BURST
+                bursts = nextBurst
+                totalOps += RuntimeFixtures.BENCHMARK_OPS_PER_BURST
+                val snapshotBurst = bursts
+                val snapshotTotal = totalOps
+                onMain {
+                    benchmarkBurstCount = snapshotBurst
+                    benchmarkTotalOps = snapshotTotal
+                }
             }
 
-            val p50Text = benchmarkP50Ms?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
-            val p95Text = benchmarkP95Ms?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
-            val latestText = latestCommitLatencyMs?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
+            val p50Text = (lastP50 ?: benchmarkP50Ms)?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
+            val p95Text = (lastP95 ?: benchmarkP95Ms)?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
+            val latestText = (lastElapsedMs ?: latestCommitLatencyMs)?.let { String.format(Locale.US, "%.2f ms", it) } ?: "-- ms"
 
             val summaryOps = mutableListOf<RenderOp>()
             setTextOp(root, "bench-latest", latestText)?.let(summaryOps::add)
             setTextOp(root, "bench-p50", p50Text)?.let(summaryOps::add)
             setTextOp(root, "bench-p95", p95Text)?.let(summaryOps::add)
-            setTextOp(root, "bench-bursts", benchmarkBurstCount.toString())?.let(summaryOps::add)
-            setTextOp(root, "bench-total-ops", "$benchmarkTotalOps ops")?.let(summaryOps::add)
+            setTextOp(root, "bench-bursts", bursts.toString())?.let(summaryOps::add)
+            setTextOp(root, "bench-total-ops", "$totalOps ops")?.let(summaryOps::add)
             setTextOp(
                 root,
                 "bench-summary",
-                "Burst #$benchmarkBurstCount complete ($benchmarkTotalOps total ops) · latest=$latestText · p50=$p50Text · p95=$p95Text",
+                "Burst #$bursts complete ($totalOps total ops) · latest=$latestText · p50=$p50Text · p95=$p95Text",
             )?.let(summaryOps::add)
             if (summaryOps.isNotEmpty()) {
                 host.emitOps(tabID, summaryOps)
             }
         } finally {
-            isRunningBenchmark = false
+            onMain { isRunningBenchmark = false }
         }
     }
 
     fun resetBenchmarkStats(tabIDOverride: FyreTabID? = null) {
+        activeBenchmarkJob?.cancel()
+        activeBenchmarkJob = null
         val tabID = tabIDOverride ?: sessionsByRoute[ShowcaseRoute.BENCHMARK]?.tabID ?: return
         val root = host.nodeSnapshot(tabID) ?: return
 
-        benchmarkSamplesMs.clear()
-        benchmarkP50Ms = null
-        benchmarkP95Ms = null
-        benchmarkBurstCount = 0
-        benchmarkTotalOps = 0
-        latestCommitLatencyMs = null
+        synchronized(benchmarkSamplesMs) { benchmarkSamplesMs.clear() }
+        onMain {
+            benchmarkP50Ms = null
+            benchmarkP95Ms = null
+            benchmarkBurstCount = 0
+            benchmarkTotalOps = 0
+            latestCommitLatencyMs = null
+            isRunningBenchmark = false
+        }
 
         val ops = mutableListOf<RenderOp>()
         setTextOp(root, "bench-latest", "-- ms")?.let(ops::add)
@@ -461,9 +618,32 @@ class ShowcaseController(
     suspend fun shutdown() {
         activeFontLoadJob?.cancel()
         activeFontLoadJob = null
+        activeBenchmarkJob?.cancel()
+        activeBenchmarkJob = null
+        reachability?.stop()
         controllerScope.cancel()
-        sessionsByRoute.clear()
+        withContext(engine.mainDispatcher) {
+            sessionsByRoute.clear()
+        }
         engine.shutdown()
+        host.close()
+    }
+
+    /**
+     * Non-blocking teardown safe to invoke inside Compose `DisposableEffect.onDispose` without
+     * relying on a composition-scoped coroutine that gets cancelled immediately on dispose.
+     */
+    fun shutdownAsync() {
+        activeFontLoadJob?.cancel()
+        activeFontLoadJob = null
+        activeBenchmarkJob?.cancel()
+        activeBenchmarkJob = null
+        reachability?.stop()
+        controllerScope.cancel()
+        onMain { sessionsByRoute.clear() }
+        engine.shutdownAsync {
+            host.close()
+        }
     }
 
     // ============================================================
@@ -1442,13 +1622,14 @@ class ShowcaseController(
         }
 
         injectedFaultNodeIDs.add(faultNode.id)
-        resiliencyInjectedCount = injectedFaultNodeIDs.size
+        val count = injectedFaultNodeIDs.size
+        onMain { resiliencyInjectedCount = count }
         val lastChildID = stage.children.lastOrNull()?.id
         val diagCount = (engine.session(tabID)?.debugDiagnostics?.size ?: 0) + 1
         val ops = mutableListOf<RenderOp>(
             RenderOp.InsertSubtree(parentID = stage.id, previousSiblingID = lastChildID, node = faultNode),
         )
-        setTextOp(root, "res-fault-count", "$resiliencyInjectedCount faults injected")?.let(ops::add)
+        setTextOp(root, "res-fault-count", "$count faults injected")?.let(ops::add)
         setTextOp(root, "res-diag-count", "$diagCount+ diagnostics captured")?.let(ops::add)
         setTextOp(root, "res-stage-placeholder", "Faults isolated cleanly below — inspect Diagnostics in Source Inspector.")
             ?.let(ops::add)
@@ -1461,7 +1642,7 @@ class ShowcaseController(
             ops.add(RenderOp.RemoveNode(faultID))
         }
         injectedFaultNodeIDs.clear()
-        resiliencyInjectedCount = 0
+        onMain { resiliencyInjectedCount = 0 }
         setTextOp(root, "res-fault-count", "0 faults injected")?.let(ops::add)
         setTextOp(root, "res-diag-count", "0 active faults")?.let(ops::add)
         setTextOp(root, "res-stage-placeholder", "Sandbox clean — tap any fault injector above.")?.let(ops::add)
@@ -1472,23 +1653,43 @@ class ShowcaseController(
     // Timing & Tree Traversal Utilities
     // ============================================================
 
+    private fun onMain(block: () -> Unit) {
+        val d = engine.mainDispatcher
+        val needsDispatch = runCatching { d.isDispatchNeeded(EmptyCoroutineContext) }.getOrDefault(false)
+        if (!needsDispatch) {
+            block()
+        } else {
+            try {
+                d.dispatch(EmptyCoroutineContext, Runnable { block() })
+            } catch (_: Throwable) {
+                block()
+            }
+        }
+    }
+
     private fun emitTimedOps(tabID: FyreTabID, ops: List<RenderOp>): Double {
         val startNs = System.nanoTime()
         host.emitOps(tabID, ops)
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-        latestCommitLatencyMs = elapsedMs
+        onMain { latestCommitLatencyMs = elapsedMs }
         return elapsedMs
     }
 
-    private fun recordBenchmarkSample(ms: Double) {
-        if (!ms.isFinite()) return
-        if (benchmarkSamplesMs.size >= MAX_BENCHMARK_SAMPLES) {
-            benchmarkSamplesMs.removeAt(0)
+    private fun recordBenchmarkSample(ms: Double): Pair<Double?, Double?> {
+        if (!ms.isFinite()) return benchmarkP50Ms to benchmarkP95Ms
+        val (p50, p95) = synchronized(benchmarkSamplesMs) {
+            if (benchmarkSamplesMs.size >= MAX_BENCHMARK_SAMPLES) {
+                benchmarkSamplesMs.removeAt(0)
+            }
+            benchmarkSamplesMs.add(ms)
+            val sorted = benchmarkSamplesMs.sorted()
+            nearestRankPercentile(sorted, 0.50) to nearestRankPercentile(sorted, 0.95)
         }
-        benchmarkSamplesMs.add(ms)
-        val sorted = benchmarkSamplesMs.sorted()
-        benchmarkP50Ms = nearestRankPercentile(sorted, 0.50)
-        benchmarkP95Ms = nearestRankPercentile(sorted, 0.95)
+        onMain {
+            benchmarkP50Ms = p50
+            benchmarkP95Ms = p95
+        }
+        return p50 to p95
     }
 
     private fun nearestRankPercentile(sorted: List<Double>, p: Double): Double? {

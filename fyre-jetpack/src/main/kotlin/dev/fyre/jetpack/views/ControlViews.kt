@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MultiChoiceSegmentedButtonRow
 import androidx.compose.material3.OutlinedButton
@@ -60,6 +61,7 @@ import androidx.compose.material3.RangeSliderState
 import androidx.compose.material3.SecureTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -72,15 +74,18 @@ import androidx.compose.material3.TextFieldLabelScope
 import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -91,13 +96,19 @@ import androidx.compose.ui.unit.dp
 import dev.fyre.bridge.FyreControlState
 import dev.fyre.bridge.FyreIMEPhase
 import dev.fyre.bridge.LocalVMLParser
+import dev.fyre.jetpack.core.ApplyResolvedTextStyle
 import dev.fyre.jetpack.core.FyreDiagnostics
 import dev.fyre.jetpack.core.FyreNode
+import dev.fyre.jetpack.core.LocalFyreBoxScope
+import dev.fyre.jetpack.core.LocalFyreColumnScope
 import dev.fyre.jetpack.core.LocalFyreIsFrozenSnapshot
 import dev.fyre.jetpack.core.LocalFyreLifecycleContext
+import dev.fyre.jetpack.core.LocalFyreModifierParser
 import dev.fyre.jetpack.core.LocalFyreOnSubmit
+import dev.fyre.jetpack.core.LocalFyreRowScope
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
+import dev.fyre.jetpack.core.resolveMergedTextStyle
 import dev.fyre.jetpack.modifiers.FyreResolvedStyle
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseColorString
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseDpString
@@ -146,11 +157,11 @@ object ControlViews {
         // ============================================================
         // TEXT INPUTS (2)
         // ============================================================
-        registry.registerElement("TextField") { node, modifier, _ ->
-            RenderTextFieldControl(node = node, modifier = modifier, outlined = false)
+        registry.registerElement("TextField") { node, modifier, resolvedStyle ->
+            RenderTextFieldControl(node = node, modifier = modifier, resolvedStyle = resolvedStyle, outlined = false)
         }
-        registry.registerElement("OutlinedTextField") { node, modifier, _ ->
-            RenderTextFieldControl(node = node, modifier = modifier, outlined = true)
+        registry.registerElement("OutlinedTextField") { node, modifier, resolvedStyle ->
+            RenderTextFieldControl(node = node, modifier = modifier, resolvedStyle = resolvedStyle, outlined = true)
         }
 
         // ============================================================
@@ -210,8 +221,14 @@ object ControlViews {
                         onCheckedChange = onChange,
                         enabled = enabled,
                     )
-                    for (child in kids) {
-                        key(child.id) { NodeView(child) }
+                    CompositionLocalProvider(
+                        LocalFyreRowScope provides this,
+                        LocalFyreColumnScope provides null,
+                        LocalFyreBoxScope provides null,
+                    ) {
+                        for (child in kids) {
+                            key(child.id) { NodeView(child) }
+                        }
                     }
                 }
             }
@@ -273,8 +290,8 @@ object ControlViews {
             RenderRangeSliderControl(node = node, modifier = modifier)
         }
 
-        registry.registerElement("Stepper") { node, modifier, _ ->
-            RenderStepperControl(node = node, modifier = modifier)
+        registry.registerElement("Stepper") { node, modifier, resolvedStyle ->
+            RenderStepperControl(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
         }
 
         registry.registerElement("DatePicker") { node, modifier, _ ->
@@ -293,7 +310,7 @@ object ControlViews {
             RenderSegmentedButtonRow(node = node, modifier = modifier, multiChoice = true)
         }
 
-        registry.registerElement("SegmentedButton") { node, modifier, _ ->
+        registry.registerElement("SegmentedButton") { node, modifier, resolvedStyle ->
             // Fallback rendering if used outside a SegmentedButtonRow container.
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
@@ -307,7 +324,13 @@ object ControlViews {
                         session?.activate(node)
                     }
                 },
-                label = { Text(labelText) },
+                label = {
+                    LayoutViews.ClearLayoutScopes {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            Text(labelText)
+                        }
+                    }
+                },
                 modifier = modifier,
                 enabled = !node.isDisabled,
             )
@@ -316,7 +339,7 @@ object ControlViews {
         // ============================================================
         // CHIPS (4)
         // ============================================================
-        registry.registerElement("FilterChip") { node, modifier, _ ->
+        registry.registerElement("FilterChip") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
             val bindingName = LayoutViews.extractBindingAttr(node, "selected", "checked")
@@ -339,15 +362,21 @@ object ControlViews {
                         session?.activate(node)
                     }
                 },
-                label = { if (labelSlot != null) NodeView(labelSlot) else Text(labelText) },
+                label = {
+                    LayoutViews.ClearLayoutScopes {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            if (labelSlot != null) NodeView(labelSlot) else Text(labelText)
+                        }
+                    }
+                },
                 modifier = modifier,
                 enabled = enabled,
-                leadingIcon = leadingSlot?.let { slot -> { NodeView(slot) } },
-                trailingIcon = trailingSlot?.let { slot -> { NodeView(slot) } },
+                leadingIcon = leadingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
+                trailingIcon = trailingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
             )
         }
 
-        registry.registerElement("AssistChip") { node, modifier, _ ->
+        registry.registerElement("AssistChip") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
             val enabled = !node.isDisabled
@@ -358,15 +387,21 @@ object ControlViews {
 
             AssistChip(
                 onClick = { if (!isFrozen) session?.activate(node) },
-                label = { if (labelSlot != null) NodeView(labelSlot) else Text(labelText) },
+                label = {
+                    LayoutViews.ClearLayoutScopes {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            if (labelSlot != null) NodeView(labelSlot) else Text(labelText)
+                        }
+                    }
+                },
                 modifier = modifier,
                 enabled = enabled,
-                leadingIcon = leadingSlot?.let { slot -> { NodeView(slot) } },
-                trailingIcon = trailingSlot?.let { slot -> { NodeView(slot) } },
+                leadingIcon = leadingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
+                trailingIcon = trailingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
             )
         }
 
-        registry.registerElement("InputChip") { node, modifier, _ ->
+        registry.registerElement("InputChip") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
             val bindingName = LayoutViews.extractBindingAttr(node, "selected", "checked")
@@ -389,15 +424,21 @@ object ControlViews {
                         session?.activate(node)
                     }
                 },
-                label = { if (labelSlot != null) NodeView(labelSlot) else Text(labelText) },
+                label = {
+                    LayoutViews.ClearLayoutScopes {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            if (labelSlot != null) NodeView(labelSlot) else Text(labelText)
+                        }
+                    }
+                },
                 modifier = modifier,
                 enabled = enabled,
-                avatar = avatarSlot?.let { slot -> { NodeView(slot) } },
-                trailingIcon = trailingSlot?.let { slot -> { NodeView(slot) } },
+                avatar = avatarSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
+                trailingIcon = trailingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
             )
         }
 
-        registry.registerElement("SuggestionChip") { node, modifier, _ ->
+        registry.registerElement("SuggestionChip") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
             val enabled = !node.isDisabled
@@ -407,10 +448,16 @@ object ControlViews {
 
             SuggestionChip(
                 onClick = { if (!isFrozen) session?.activate(node) },
-                label = { if (labelSlot != null) NodeView(labelSlot) else Text(labelText) },
+                label = {
+                    LayoutViews.ClearLayoutScopes {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            if (labelSlot != null) NodeView(labelSlot) else Text(labelText)
+                        }
+                    }
+                },
                 modifier = modifier,
                 enabled = enabled,
-                icon = iconSlot?.let { slot -> { NodeView(slot) } },
+                icon = iconSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
             )
         }
 
@@ -482,7 +529,7 @@ object ControlViews {
                 ?: MaterialTheme.colorScheme.error
             val contentColor = resolvedStyle.contentColor
                 ?: parseColorString(node.attributeValue("contentColor"))
-                ?: MaterialTheme.colorScheme.onError
+                ?: LayoutViews.resolveContrastContentColor(containerColor)
             val kids = node.renderableNonTemplateChildren()
             val text = node.attributeValue("text") ?: node.textContent.trim()
             if (kids.isNotEmpty() || text.isNotEmpty()) {
@@ -491,12 +538,20 @@ object ControlViews {
                     containerColor = containerColor,
                     contentColor = contentColor,
                 ) {
-                    if (kids.isNotEmpty()) {
-                        for (child in kids) {
-                            key(child.id) { NodeView(child) }
+                    CompositionLocalProvider(
+                        LocalFyreRowScope provides this,
+                        LocalFyreColumnScope provides null,
+                        LocalFyreBoxScope provides null,
+                    ) {
+                        ApplyResolvedTextStyle(resolvedStyle) {
+                            if (kids.isNotEmpty()) {
+                                for (child in kids) {
+                                    key(child.id) { NodeView(child) }
+                                }
+                            } else {
+                                Text(text)
+                            }
                         }
-                    } else {
-                        Text(text)
                     }
                 }
             } else {
@@ -514,15 +569,27 @@ object ControlViews {
             BadgedBox(
                 modifier = modifier,
                 badge = {
-                    when {
-                        badgeSlot != null -> NodeView(badgeSlot)
-                        !badgeText.isNullOrBlank() -> Badge { Text(badgeText) }
-                        else -> Badge()
+                    CompositionLocalProvider(
+                        LocalFyreBoxScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreColumnScope provides null,
+                    ) {
+                        when {
+                            badgeSlot != null -> NodeView(badgeSlot)
+                            !badgeText.isNullOrBlank() -> Badge { Text(badgeText) }
+                            else -> Badge()
+                        }
                     }
                 },
             ) {
-                for (child in node.renderableNonTemplateChildren()) {
-                    key(child.id) { NodeView(child) }
+                CompositionLocalProvider(
+                    LocalFyreBoxScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreColumnScope provides null,
+                ) {
+                    for (child in node.renderableNonTemplateChildren()) {
+                        key(child.id) { NodeView(child) }
+                    }
                 }
             }
         }
@@ -555,8 +622,14 @@ object ControlViews {
                 },
                 modifier = modifier,
             ) {
-                for (child in node.renderableNonTemplateChildren()) {
-                    key(child.id) { NodeView(child) }
+                CompositionLocalProvider(
+                    LocalFyreColumnScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreBoxScope provides null,
+                ) {
+                    for (child in node.renderableNonTemplateChildren()) {
+                        key(child.id) { NodeView(child) }
+                    }
                 }
             }
         }
@@ -571,11 +644,11 @@ object ControlViews {
             val labelText = node.attributeValue("text") ?: node.textContent.trim()
 
             DropdownMenuItem(
-                text = { if (textSlot != null) NodeView(textSlot) else Text(labelText) },
+                text = { LayoutViews.ClearLayoutScopes { if (textSlot != null) NodeView(textSlot) else Text(labelText) } },
                 onClick = { if (!isFrozen) session?.activate(node) },
                 modifier = modifier,
-                leadingIcon = leadingSlot?.let { slot -> { NodeView(slot) } },
-                trailingIcon = trailingSlot?.let { slot -> { NodeView(slot) } },
+                leadingIcon = leadingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
+                trailingIcon = trailingSlot?.let { slot -> { LayoutViews.ClearLayoutScopes { NodeView(slot) } } },
                 enabled = enabled,
             )
         }
@@ -603,16 +676,18 @@ object ControlViews {
             }
         }
         val content: @Composable () -> Unit = {
-            val kids = node.renderableNonTemplateChildren()
-            if (kids.isNotEmpty()) {
-                for (child in kids) {
-                    key(child.id) { NodeView(child) }
+            LayoutViews.ClearLayoutScopes {
+                val kids = node.renderableNonTemplateChildren()
+                if (kids.isNotEmpty()) {
+                    for (child in kids) {
+                        key(child.id) { NodeView(child) }
+                    }
+                } else if (!iconName.isNullOrBlank()) {
+                    RenderMaterialIconByName(
+                        name = iconName,
+                        contentDescription = node.attributeValue("contentDescription"),
+                    )
                 }
-            } else if (!iconName.isNullOrBlank()) {
-                RenderMaterialIconByName(
-                    name = iconName,
-                    contentDescription = node.attributeValue("contentDescription"),
-                )
             }
         }
 
@@ -654,9 +729,14 @@ object ControlViews {
         val containerColor = resolvedStyle.containerColor
             ?: parseColorString(node.attributeValue("containerColor"))
             ?: Color.Unspecified
-        val contentColor = resolvedStyle.contentColor
+        val explicitContentColor = resolvedStyle.contentColor
             ?: parseColorString(node.attributeValue("contentColor"))
-            ?: Color.Unspecified
+        val contentColor = explicitContentColor
+            ?: if (containerColor != Color.Unspecified) {
+                LayoutViews.resolveContrastContentColor(containerColor)
+            } else {
+                Color.Unspecified
+            }
         val shape = resolvedStyle.shape
             ?: parseShapeString(node.attributeValue("shape"))
             ?: ButtonDefaults.shape
@@ -671,17 +751,25 @@ object ControlViews {
         }
 
         val content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-            val kids = node.renderableNonTemplateChildren()
-            val hasElementKids = kids.any { it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT }
-            if (hasElementKids) {
-                for (child in kids) {
-                    key(child.id) { NodeView(child) }
+            CompositionLocalProvider(
+                LocalFyreRowScope provides this,
+                LocalFyreColumnScope provides null,
+                LocalFyreBoxScope provides null,
+            ) {
+                ApplyResolvedTextStyle(resolvedStyle) {
+                    val kids = node.renderableNonTemplateChildren()
+                    val hasElementKids = kids.any { it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT }
+                    if (hasElementKids) {
+                        for (child in kids) {
+                            key(child.id) { NodeView(child) }
+                        }
+                    } else {
+                        val label = node.attributeValue("text")
+                            ?: node.attributeValue("title")
+                            ?: node.textContent.trim()
+                        Text(label)
+                    }
                 }
-            } else {
-                val label = node.attributeValue("text")
-                    ?: node.attributeValue("title")
-                    ?: node.textContent.trim()
-                Text(label)
             }
         }
 
@@ -752,6 +840,7 @@ object ControlViews {
     private fun RenderTextFieldControl(
         node: FyreNode,
         modifier: Modifier,
+        resolvedStyle: FyreResolvedStyle,
         outlined: Boolean,
     ) {
         val session = LocalFyreSession.current
@@ -770,9 +859,28 @@ object ControlViews {
 
         val textFieldState = remember(node.id) { TextFieldState(initialText = serverText) }
         var lastDispatchedText by remember(node.id) { mutableStateOf(serverText) }
+        var lastSyncedServerRev by remember(node.id) { mutableLongStateOf(syncRev) }
+        var lastObservedOutboundRev by remember(node.id) { mutableLongStateOf(node.outboundEditRevision) }
+        var lastAppliedServerText by remember(node.id) { mutableStateOf(serverText) }
 
-        LaunchedEffect(node.id, syncRev, serverText) {
-            if (textFieldState.text.toString() != serverText) {
+        val hasActiveComposition = textFieldState.composition != null
+        LaunchedEffect(node.id, syncRev, serverText, hasActiveComposition) {
+            // Never interrupt active IME composition or overwrite in-flight local typing with stale echoes.
+            if (hasActiveComposition || textFieldState.composition != null) return@LaunchedEffect
+            val currentLocal = textFieldState.text.toString()
+            if (currentLocal == serverText) {
+                lastSyncedServerRev = syncRev
+                lastAppliedServerText = serverText
+                lastDispatchedText = serverText
+                return@LaunchedEffect
+            }
+            val isAuthoritativeServerSync = syncRev != lastSyncedServerRev
+            val isExternalAttributeChange = serverText != lastAppliedServerText &&
+                serverText != lastDispatchedText &&
+                node.outboundEditRevision == lastObservedOutboundRev
+            if (isAuthoritativeServerSync || isExternalAttributeChange) {
+                lastSyncedServerRev = syncRev
+                lastAppliedServerText = serverText
                 lastDispatchedText = serverText
                 textFieldState.setTextAndPlaceCursorAtEnd(serverText)
             }
@@ -783,6 +891,7 @@ object ControlViews {
                 if (!isFrozen && updated != lastDispatchedText) {
                     lastDispatchedText = updated
                     session?.editControl(node, FyreControlState.Text(value = updated))
+                    lastObservedOutboundRev = node.outboundEditRevision
                     if (bindingName != null) {
                         session?.applyLocalBindingMutation(node, bindingName, updated)
                     }
@@ -790,15 +899,18 @@ object ControlViews {
             }
         }
 
-        // Wire IME composition phases (START / UPDATE / END) to Crane bridge.
+        // Wire IME composition phases (START / UPDATE / END) to Crane bridge, emitting only the committed slice on END.
         LaunchedEffect(node.id, textFieldState, session, isFrozen) {
             var previousComposition: TextRange? = null
-            snapshotFlow { textFieldState.composition }.collect { current ->
+            var previousCompositionText: String? = null
+            var previousTextLength: Int = textFieldState.text.length
+            snapshotFlow { textFieldState.composition to textFieldState.text.toString() }.collect { (current, textStr) ->
                 if (isFrozen || session == null) {
                     previousComposition = current
+                    previousCompositionText = null
+                    previousTextLength = textStr.length
                     return@collect
                 }
-                val textStr = textFieldState.text.toString()
                 fun sliceFor(range: TextRange): String {
                     val start = range.min.coerceIn(0, textStr.length)
                     val end = range.max.coerceIn(start, textStr.length)
@@ -806,18 +918,31 @@ object ControlViews {
                 }
                 when {
                     previousComposition == null && current != null -> {
-                        session.dispatchIME(node, FyreIMEPhase.START, sliceFor(current))
+                        val slice = sliceFor(current)
+                        session.dispatchIME(node, FyreIMEPhase.START, slice)
+                        previousCompositionText = slice
                     }
 
-                    previousComposition != null && current != null && previousComposition != current -> {
-                        session.dispatchIME(node, FyreIMEPhase.UPDATE, sliceFor(current))
+                    previousComposition != null && current != null -> {
+                        val slice = sliceFor(current)
+                        if (previousComposition != current || previousCompositionText != slice) {
+                            session.dispatchIME(node, FyreIMEPhase.UPDATE, slice)
+                            previousCompositionText = slice
+                        }
                     }
 
                     previousComposition != null && current == null -> {
-                        session.dispatchIME(node, FyreIMEPhase.END, textStr)
+                        val prevComp = previousComposition!!
+                        val start = prevComp.min.coerceIn(0, textStr.length)
+                        val delta = textStr.length - previousTextLength
+                        val end = (prevComp.max + delta).coerceIn(start, textStr.length)
+                        val committedSlice = textStr.substring(start, end)
+                        session.dispatchIME(node, FyreIMEPhase.END, committedSlice)
+                        previousCompositionText = null
                     }
                 }
                 previousComposition = current
+                previousTextLength = textStr.length
             }
         }
 
@@ -888,11 +1013,14 @@ object ControlViews {
             performDefault()
         }
 
+        val mergedTextStyle = resolveMergedTextStyle(resolvedStyle)
+
         when {
             isPassword && outlined -> OutlinedSecureTextField(
                 state = textFieldState,
                 modifier = modifier,
                 enabled = enabled,
+                textStyle = mergedTextStyle,
                 label = labelComposable,
                 placeholder = placeholderComposable,
                 supportingText = supportingComposable,
@@ -908,6 +1036,7 @@ object ControlViews {
                 state = textFieldState,
                 modifier = modifier,
                 enabled = enabled,
+                textStyle = mergedTextStyle,
                 label = labelComposable,
                 placeholder = placeholderComposable,
                 supportingText = supportingComposable,
@@ -924,6 +1053,7 @@ object ControlViews {
                 modifier = modifier,
                 enabled = enabled,
                 readOnly = readOnly,
+                textStyle = mergedTextStyle,
                 label = labelComposable,
                 placeholder = placeholderComposable,
                 supportingText = supportingComposable,
@@ -940,6 +1070,7 @@ object ControlViews {
                 modifier = modifier,
                 enabled = enabled,
                 readOnly = readOnly,
+                textStyle = mergedTextStyle,
                 label = labelComposable,
                 placeholder = placeholderComposable,
                 supportingText = supportingComposable,
@@ -1055,24 +1186,47 @@ object ControlViews {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
         val enabled = !node.isDisabled
-        val minVal = node.doubleAttribute("min")?.takeIf { it.isFinite() }?.toFloat() ?: 0f
-        val maxVal = node.doubleAttribute("max")?.takeIf { it.isFinite() }?.toFloat() ?: 1f
+        val startBinding = LayoutViews.extractBindingAttr(node, "start")
+        val endBinding = LayoutViews.extractBindingAttr(node, "end")
+        val numeric = node.controlState as? FyreControlState.Numeric
+        val minVal = (numeric?.min ?: node.doubleAttribute("min"))?.takeIf { it.isFinite() }?.toFloat() ?: 0f
+        val maxVal = (numeric?.max ?: node.doubleAttribute("max"))?.takeIf { it.isFinite() }?.toFloat() ?: 1f
         val (safeMin, safeMax) = if (minVal < maxVal) minVal to maxVal else 0f to 1f
-        val initialStart = (node.doubleAttribute("start")?.toFloat() ?: safeMin).coerceIn(safeMin, safeMax)
-        val initialEnd = (node.doubleAttribute("end")?.toFloat() ?: safeMax).coerceIn(initialStart, safeMax)
+        val serverStart = (
+            numeric?.value?.toFloat()
+                ?: startBinding?.let { node.doubleAttribute(it)?.toFloat() }
+                ?: node.doubleAttribute("start")?.toFloat()
+                ?: safeMin
+            ).coerceIn(safeMin, safeMax)
+        val serverEnd = (
+            endBinding?.let { node.doubleAttribute(it)?.toFloat() }
+                ?: node.doubleAttribute("end")?.toFloat()
+                ?: safeMax
+            ).coerceIn(serverStart, safeMax)
         val steps = node.intAttribute("steps")?.coerceIn(0, 1_000) ?: 0
 
+        val syncRev = node.serverControlSyncRevision
         val rangeState = remember(node.id, safeMin, safeMax, steps) {
             RangeSliderState(
-                startValue = initialStart,
-                endValue = initialEnd,
+                startValue = serverStart,
+                endValue = serverEnd,
                 steps = steps,
                 trackRange = safeMin..safeMax,
             )
         }
-        LaunchedEffect(rangeState, initialStart, initialEnd, node.serverControlSyncRevision) {
-            rangeState.startValue = initialStart
-            rangeState.endValue = initialEnd
+        var lastSyncedRev by remember(node.id) { mutableLongStateOf(syncRev) }
+        var lastAppliedStart by remember(node.id) { mutableStateOf(serverStart) }
+        var lastAppliedEnd by remember(node.id) { mutableStateOf(serverEnd) }
+        LaunchedEffect(rangeState, serverStart, serverEnd, syncRev) {
+            val isServerSync = syncRev != lastSyncedRev
+            val isExternalAttrChange = serverStart != lastAppliedStart || serverEnd != lastAppliedEnd
+            if (isServerSync || isExternalAttrChange) {
+                lastSyncedRev = syncRev
+                lastAppliedStart = serverStart
+                lastAppliedEnd = serverEnd
+                if (rangeState.startValue != serverStart) rangeState.startValue = serverStart
+                if (rangeState.endValue != serverEnd) rangeState.endValue = serverEnd
+            }
         }
 
         RangeSlider(
@@ -1083,6 +1237,8 @@ object ControlViews {
                     val clampedEnd = updated.endInclusive.coerceIn(clampedStart, safeMax)
                     rangeState.startValue = clampedStart
                     rangeState.endValue = clampedEnd
+                    lastAppliedStart = clampedStart
+                    lastAppliedEnd = clampedEnd
                     session?.editControl(
                         node,
                         FyreControlState.Numeric(
@@ -1091,6 +1247,12 @@ object ControlViews {
                             max = safeMax.toDouble(),
                         ),
                     )
+                    if (startBinding != null) {
+                        session?.applyLocalBindingMutation(node, startBinding, clampedStart.toDouble().toString())
+                    }
+                    if (endBinding != null) {
+                        session?.applyLocalBindingMutation(node, endBinding, clampedEnd.toDouble().toString())
+                    }
                     session?.dispatchCustomEvent(
                         node = node,
                         name = "rangeChange",
@@ -1104,7 +1266,11 @@ object ControlViews {
     }
 
     @Composable
-    private fun RenderStepperControl(node: FyreNode, modifier: Modifier) {
+    private fun RenderStepperControl(
+        node: FyreNode,
+        modifier: Modifier,
+        resolvedStyle: FyreResolvedStyle,
+    ) {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
         val bindingName = LayoutViews.extractBindingAttr(node, "value")
@@ -1150,32 +1316,42 @@ object ControlViews {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            if (label.isNotEmpty()) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedIconButton(
-                    onClick = { commit(current - step) },
-                    enabled = enabled && current - step >= safeMin - 1e-9,
-                ) {
-                    Icon(imageVector = Icons.Filled.Remove, contentDescription = "Decrement")
+            ApplyResolvedTextStyle(resolvedStyle) {
+                if (label.isNotEmpty()) {
+                    Text(
+                        text = label,
+                        style = if (resolvedStyle.textStyle.hasAny) {
+                            MaterialTheme.typography.bodyLarge.merge(LocalTextStyle.current)
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                Text(
-                    text = formattedValue,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                OutlinedIconButton(
-                    onClick = { commit(current + step) },
-                    enabled = enabled && current + step <= safeMax + 1e-9,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(imageVector = Icons.Filled.Add, contentDescription = "Increment")
+                    OutlinedIconButton(
+                        onClick = { commit(current - step) },
+                        enabled = enabled && current - step >= safeMin - 1e-9,
+                    ) {
+                        Icon(imageVector = Icons.Filled.Remove, contentDescription = "Decrement")
+                    }
+                    Text(
+                        text = formattedValue,
+                        style = if (resolvedStyle.textStyle.hasAny) {
+                            MaterialTheme.typography.titleMedium.merge(LocalTextStyle.current)
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        },
+                    )
+                    OutlinedIconButton(
+                        onClick = { commit(current + step) },
+                        enabled = enabled && current + step <= safeMax + 1e-9,
+                    ) {
+                        Icon(imageVector = Icons.Filled.Add, contentDescription = "Increment")
+                    }
                 }
             }
         }
@@ -1208,7 +1384,7 @@ object ControlViews {
         var showDialog by remember(node.id) { mutableStateOf(false) }
 
         fun commitIso(iso: String) {
-            if (isFrozen) return
+            if (isFrozen || !enabled) return
             currentIso = iso
             session?.editControl(node, FyreControlState.Date(iso8601 = iso))
             if (bindingName != null) {
@@ -1217,21 +1393,39 @@ object ControlViews {
         }
 
         if (inlineMode) {
-            val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
-            LaunchedEffect(state.selectedDateMillis) {
+            val selectableDates = remember(enabled) {
+                object : SelectableDates {
+                    override fun isSelectableDate(utcTimeMillis: Long): Boolean = enabled
+                    override fun isSelectableYear(year: Int): Boolean = enabled
+                }
+            }
+            val state = rememberDatePickerState(
+                initialSelectedDateMillis = initialMillis,
+                selectableDates = selectableDates,
+            )
+            LaunchedEffect(state.selectedDateMillis, enabled) {
+                if (!enabled) return@LaunchedEffect
                 val millis = state.selectedDateMillis ?: return@LaunchedEffect
                 val iso = formatUtcMillisToIsoDate(millis)
                 if (iso != currentIso) {
                     commitIso(iso)
                 }
             }
-            DatePicker(state = state, modifier = modifier)
+            DatePicker(
+                state = state,
+                modifier = if (enabled) modifier else modifier.alpha(0.38f),
+            )
             return
+        }
+
+        LaunchedEffect(enabled) {
+            if (!enabled) showDialog = false
         }
 
         OutlinedCard(
             modifier = modifier
                 .fillMaxWidth()
+                .alpha(if (enabled) 1f else 0.38f)
                 .clickable(enabled = enabled && !isFrozen) { showDialog = true },
         ) {
             Row(
@@ -1260,7 +1454,7 @@ object ControlViews {
             }
         }
 
-        if (showDialog) {
+        if (showDialog && enabled) {
             val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
             DatePickerDialog(
                 onDismissRequest = { showDialog = false },
@@ -1382,6 +1576,7 @@ object ControlViews {
     ) {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val parser = session?.engine?.modifierParser ?: LocalFyreModifierParser.current
         val options = node.renderableNonTemplateChildren()
         if (options.isEmpty()) return
 
@@ -1410,6 +1605,11 @@ object ControlViews {
         if (multiChoice) {
             MultiChoiceSegmentedButtonRow(modifier = modifier) {
                 options.forEachIndexed { index, child ->
+                    val childStyle = if (child.hasEffectiveStyle) {
+                        runCatching { parser.parse(node = child) }.getOrDefault(FyreResolvedStyle.EMPTY)
+                    } else {
+                        FyreResolvedStyle.EMPTY
+                    }
                     val optionValue = child.attributeValue("value") ?: index.toString()
                     val label = child.attributeValue("label")
                         ?: child.attributeValue("text")
@@ -1429,13 +1629,22 @@ object ControlViews {
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
                         enabled = !child.isDisabled && !node.isDisabled,
                     ) {
-                        Text(label)
+                        LayoutViews.ClearLayoutScopes {
+                            ApplyResolvedTextStyle(childStyle) {
+                                Text(label)
+                            }
+                        }
                     }
                 }
             }
         } else {
             SingleChoiceSegmentedButtonRow(modifier = modifier) {
                 options.forEachIndexed { index, child ->
+                    val childStyle = if (child.hasEffectiveStyle) {
+                        runCatching { parser.parse(node = child) }.getOrDefault(FyreResolvedStyle.EMPTY)
+                    } else {
+                        FyreResolvedStyle.EMPTY
+                    }
                     val optionValue = child.attributeValue("value") ?: index.toString()
                     val label = child.attributeValue("label")
                         ?: child.attributeValue("text")
@@ -1454,7 +1663,11 @@ object ControlViews {
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
                         enabled = !child.isDisabled && !node.isDisabled,
                     ) {
-                        Text(label)
+                        LayoutViews.ClearLayoutScopes {
+                            ApplyResolvedTextStyle(childStyle) {
+                                Text(label)
+                            }
+                        }
                     }
                 }
             }

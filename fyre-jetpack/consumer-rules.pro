@@ -32,11 +32,10 @@
     public byte[] invoke(long, long, java.lang.String, byte[]);
 }
 
-# 2. Strip DEBUG-only DX overlays and node highlight helpers in Release builds.
--assumenosideeffects class dev.fyre.jetpack.core.FyreDiagnosticsOverlayKt {
-    public static void FyreDiagnosticsOverlay(...);
-    public static void FyreNodeHighlightOverlay(...);
-}
+# 2. Strip verbose Android diagnostic Logcat printing in Release builds.
+# Note: @Composable overlays (FyreDiagnosticsOverlay / FyreNodeHighlightOverlay) are gated cleanly
+# at runtime via `FyreView(showDebugOverlays = ...)` rather than `-assumenosideeffects`, which is
+# unsafe on @Composable methods because stripping them corrupts Compose's Composer slot table.
 -assumenosideeffects class dev.fyre.jetpack.core.FyreDiagnostics {
     private static void logToAndroid(...);
 }

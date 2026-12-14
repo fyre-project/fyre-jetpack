@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.fyre.bridge.FyreReachabilityState
+import kotlinx.coroutines.CoroutineDispatcher
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** Primary active network interface reported by [FyreReachabilityMonitor]. */
@@ -186,6 +187,7 @@ class FyreReachabilityMonitor(
     private val provider: FyreReachabilityProvider,
     initialSnapshot: FyreReachabilitySnapshot = FyreReachabilitySnapshot.connected(FyreNetworkInterfaceKind.OTHER),
     startImmediately: Boolean = false,
+    private val mainDispatcher: CoroutineDispatcher = resolveSafeMainDispatcher(),
 ) {
     private val lock = Any()
     private var latestProviderSnapshot: FyreReachabilitySnapshot = initialSnapshot
@@ -279,19 +281,21 @@ class FyreReachabilityMonitor(
     }
 
     private fun applyEffectiveSnapshot(snapshot: FyreReachabilitySnapshot) {
-        val wasConnected = isConnected
-        isConnected = snapshot.isConnected
-        isExpensive = snapshot.isExpensive
-        isConstrained = snapshot.isConstrained
-        interfaceKind = snapshot.effectiveInterfaceKind
+        dispatchInlineOrPost(mainDispatcher) {
+            val wasConnected = isConnected
+            isConnected = snapshot.isConnected
+            isExpensive = snapshot.isExpensive
+            isConstrained = snapshot.isConstrained
+            interfaceKind = snapshot.effectiveInterfaceKind
 
-        if (!wasConnected && snapshot.isConnected) {
-            reconnectRevision += 1L
-            onReconnect?.invoke()
-            for (listener in reconnectListeners) {
-                try {
-                    listener()
-                } catch (_: Throwable) {
+            if (!wasConnected && snapshot.isConnected) {
+                reconnectRevision += 1L
+                onReconnect?.invoke()
+                for (listener in reconnectListeners) {
+                    try {
+                        listener()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
@@ -301,9 +305,11 @@ class FyreReachabilityMonitor(
         fun forContext(
             context: Context,
             startImmediately: Boolean = false,
+            mainDispatcher: CoroutineDispatcher = resolveSafeMainDispatcher(),
         ): FyreReachabilityMonitor = FyreReachabilityMonitor(
             provider = AndroidConnectivityReachabilityProvider(context),
             startImmediately = startImmediately,
+            mainDispatcher = mainDispatcher,
         )
     }
 }

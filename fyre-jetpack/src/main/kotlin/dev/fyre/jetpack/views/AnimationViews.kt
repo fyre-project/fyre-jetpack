@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -61,8 +62,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.fyre.bridge.LocalVMLParser
 import dev.fyre.jetpack.core.FyreNode
+import dev.fyre.jetpack.core.LocalFyreBoxScope
+import dev.fyre.jetpack.core.LocalFyreColumnScope
 import dev.fyre.jetpack.core.LocalFyreEngine
 import dev.fyre.jetpack.core.LocalFyreReducedMotion
+import dev.fyre.jetpack.core.LocalFyreRowScope
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
 import dev.fyre.jetpack.modifiers.FyreResolvedStyle
@@ -103,8 +107,14 @@ object AnimationViews {
                 exit = exit,
             ) {
                 Box {
-                    for (child in node.renderableNonTemplateChildren()) {
-                        key(child.id) { NodeView(child) }
+                    CompositionLocalProvider(
+                        LocalFyreBoxScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreColumnScope provides null,
+                    ) {
+                        for (child in node.renderableNonTemplateChildren()) {
+                            key(child.id) { NodeView(child) }
+                        }
                     }
                 }
             }
@@ -132,11 +142,17 @@ object AnimationViews {
                     null
                 }
                 Box {
-                    if (matchingChild != null) {
-                        NodeView(matchingChild)
-                    } else {
-                        for (child in kids) {
-                            key(child.id) { NodeView(child) }
+                    CompositionLocalProvider(
+                        LocalFyreBoxScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreColumnScope provides null,
+                    ) {
+                        if (matchingChild != null) {
+                            NodeView(matchingChild)
+                        } else {
+                            for (child in kids) {
+                                key(child.id) { NodeView(child) }
+                            }
                         }
                     }
                 }
@@ -172,11 +188,17 @@ object AnimationViews {
                     null
                 }
                 Box {
-                    if (matchingChild != null) {
-                        NodeView(matchingChild)
-                    } else {
-                        for (child in kids) {
-                            key(child.id) { NodeView(child) }
+                    CompositionLocalProvider(
+                        LocalFyreBoxScope provides this,
+                        LocalFyreRowScope provides null,
+                        LocalFyreColumnScope provides null,
+                    ) {
+                        if (matchingChild != null) {
+                            NodeView(matchingChild)
+                        } else {
+                            for (child in kids) {
+                                key(child.id) { NodeView(child) }
+                            }
                         }
                     }
                 }
@@ -187,8 +209,14 @@ object AnimationViews {
             val animatedMod = applySmoothAnimatedAttributes(node, modifier)
             val contentAlignment = parseAlignment(node.attributeValue("contentAlignment")) ?: Alignment.TopStart
             Box(modifier = animatedMod, contentAlignment = contentAlignment) {
-                for (child in node.renderableNonTemplateChildren()) {
-                    key(child.id) { NodeView(child) }
+                CompositionLocalProvider(
+                    LocalFyreBoxScope provides this,
+                    LocalFyreRowScope provides null,
+                    LocalFyreColumnScope provides null,
+                ) {
+                    for (child in node.renderableNonTemplateChildren()) {
+                        key(child.id) { NodeView(child) }
+                    }
                 }
             }
         }
@@ -460,8 +488,14 @@ object AnimationViews {
                 }
                 .then(modifier),
         ) {
-            for (child in node.renderableNonTemplateChildren()) {
-                key(child.id) { NodeView(child) }
+            CompositionLocalProvider(
+                LocalFyreBoxScope provides this,
+                LocalFyreRowScope provides null,
+                LocalFyreColumnScope provides null,
+            ) {
+                for (child in node.renderableNonTemplateChildren()) {
+                    key(child.id) { NodeView(child) }
+                }
             }
         }
     }
@@ -538,8 +572,14 @@ object AnimationViews {
                 }
                 .then(modifier),
         ) {
-            for (child in node.renderableNonTemplateChildren()) {
-                key(child.id) { NodeView(child) }
+            CompositionLocalProvider(
+                LocalFyreBoxScope provides this,
+                LocalFyreRowScope provides null,
+                LocalFyreColumnScope provides null,
+            ) {
+                for (child in node.renderableNonTemplateChildren()) {
+                    key(child.id) { NodeView(child) }
+                }
             }
         }
     }
@@ -624,6 +664,8 @@ object AnimationViews {
                 fontStyle = fontStyle,
                 fontWeight = fontWeight,
                 fontFamily = resolvedFontFamily,
+                letterSpacing = overrides.letterSpacing ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+                textDecoration = overrides.textDecoration,
                 style = counterTextStyle,
             )
         }

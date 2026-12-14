@@ -66,18 +66,18 @@ object CoreFixtures {
                                 <Icon name="Code" tint="#2563eb" contentDescription="Diffs" />
                                 <Text textStyle="titleMedium" fontWeight="SemiBold">Recent Atomic Diffs</Text>
                             </Row>
-                            <Surface color="#f1f5f9" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
-                                <Text id="counter-history" fontFamily="Monospace" textStyle="bodySmall" color="#334155" style="padding(12.dp)">No diffs applied yet — tap any button above.</Text>
+                            <Surface tonalElevation="3.dp" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
+                                <Text id="counter-history" fontFamily="Monospace" textStyle="bodySmall" style="padding(12.dp)">No diffs applied yet — tap any button above.</Text>
                             </Surface>
                         </Column>
                     </OutlinedCard>
 
-                    <Surface color="#eff6ff" shape="RoundedCornerShape(14.dp)" style="fillMaxWidth()">
+                    <Surface tonalElevation="3.dp" shape="RoundedCornerShape(14.dp)" style="fillMaxWidth()">
                         <Row spacing="12.dp" verticalAlignment="CenterVertically" style="padding(14.dp)">
                             <Icon name="AutoAwesome" tint="#2563eb" contentDescription="Fast diffs" />
                             <Column spacing="2.dp" style="weight(1f)">
                                 <Text textStyle="titleSmall" fontWeight="SemiBold">Single-node diffing</Text>
-                                <Text textStyle="bodySmall" color="#475569">Only the changed Text nodes recompose per tap; surrounding Material 3 cards remain untouched.</Text>
+                                <Text textStyle="bodySmall" color="#64748b">Only the changed Text nodes recompose per tap; surrounding Material 3 cards remain untouched.</Text>
                             </Column>
                         </Row>
                     </Surface>
@@ -203,7 +203,7 @@ object CoreFixtures {
                             <Icon name="PhoneAndroid" tint="$accentHex" contentDescription="Android" />
                             <Text textStyle="titleMedium" fontWeight="Bold">Handheld Material 3 Card</Text>
                         </Row>
-                        <Text textStyle="bodySmall" color="#475569">Touch-first card layout with compact width and full edge-to-edge scrolling.</Text>
+                        <Text textStyle="bodySmall" color="#64748b">Touch-first card layout with compact width and full edge-to-edge scrolling.</Text>
                         <Button id="btn-dn-ping" containerColor="$accentHex" contentColor="#ffffff">Touch Action ($actionCount)</Button>
                     </Column>
                 </ElevatedCard>
@@ -271,8 +271,8 @@ object CoreFixtures {
                         <OutlinedCard style="fillMaxWidth()">
                             <Column spacing="8.dp" style="fillMaxWidth().padding(16.dp)">
                                 <Text textStyle="labelLarge" color="#64748b">RFC 9110 ACCEPT HEADER</Text>
-                                <Surface color="#f1f5f9" shape="RoundedCornerShape(10.dp)" style="fillMaxWidth()">
-                                    <Text id="dn-accept-header" fontFamily="Monospace" fontSize="11.sp" color="#334155" style="padding(12.dp)">Accept: $escapedAccept</Text>
+                                <Surface tonalElevation="3.dp" shape="RoundedCornerShape(10.dp)" style="fillMaxWidth()">
+                                    <Text id="dn-accept-header" fontFamily="Monospace" fontSize="11.sp" style="padding(12.dp)">Accept: $escapedAccept</Text>
                                 </Surface>
                             </Column>
                         </OutlinedCard>
@@ -311,12 +311,12 @@ object CoreFixtures {
 
                             <Text textStyle="bodySmall" color="#64748b">Loads raw .ttf/.otf binaries via FyreFontResourceFetcher into FyreFontRegistry, caches to disk, and swaps live Compose Text with zero reload.</Text>
 
-                            <Surface color="#f5f3ff" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
+                            <Surface tonalElevation="3.dp" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
                                 <Column spacing="8.dp" style="padding(14.dp)">
-                                    <Text id="font-editorial-sample" fontFamily="FyreEditorial" fontSize="24.sp" color="#1e1b4b">The quick brown fox jumps over the lazy dog.</Text>
-                                    <Text id="font-editorial-italic-sample" fontFamily="FyreEditorial" fontStyle="Italic" fontSize="16.sp" color="#475569">Italic alias resolved smoothly via CSS Fonts Level 4 matching.</Text>
-                                    <Text id="font-typewriter-sample" fontFamily="FyreTypewriter" fontSize="15.sp" color="#4f46e5">val swap = FyreFontRegistry.resolve("FyreTypewriter")</Text>
-                                    <Text textStyle="bodyMedium" color="#475569">Inline spans swap live: <Text fontFamily="FyreEditorial" fontSize="17.sp" color="#1e1b4b">FyreEditorial</Text> + <Text fontFamily="FyreTypewriter" fontSize="15.sp" color="#4f46e5">FyreTypewriter</Text>.</Text>
+                                    <Text id="font-editorial-sample" fontFamily="FyreEditorial" fontSize="24.sp">The quick brown fox jumps over the lazy dog.</Text>
+                                    <Text id="font-editorial-italic-sample" fontFamily="FyreEditorial" fontStyle="Italic" fontSize="16.sp" color="#64748b">Italic alias resolved smoothly via CSS Fonts Level 4 matching.</Text>
+                                    <Text id="font-typewriter-sample" fontFamily="FyreTypewriter" fontSize="15.sp" color="#6366f1">val swap = FyreFontRegistry.resolve("FyreTypewriter")</Text>
+                                    <Text textStyle="bodyMedium">Inline spans swap live: <Text fontFamily="FyreEditorial" fontSize="17.sp" fontWeight="SemiBold">FyreEditorial</Text> + <Text fontFamily="FyreTypewriter" fontSize="15.sp" color="#6366f1">FyreTypewriter</Text>.</Text>
                                 </Column>
                             </Surface>
 
@@ -339,8 +339,8 @@ object CoreFixtures {
                                     <OutlinedTextField id="font-custom-url" label="Custom .ttf / .otf URL" placeholder="https://.../Font-Regular.ttf" value="" singleLine="true" style="weight(1f)" />
                                     <Button id="btn-font-load-url">Fetch URL</Button>
                                 </Row>
-                                <Surface color="#eef2ff" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
-                                    <Text id="font-custom-url-sample" fontFamily="FyreRemoteCustom" fontSize="24.sp" color="#1e1b4b" style="padding(14.dp)">Custom remote font preview — 0123456789</Text>
+                                <Surface tonalElevation="3.dp" shape="RoundedCornerShape(12.dp)" style="fillMaxWidth()">
+                                    <Text id="font-custom-url-sample" fontFamily="FyreRemoteCustom" fontSize="24.sp" style="padding(14.dp)">Custom remote font preview — 0123456789</Text>
                                 </Surface>
                             </Column>
 
@@ -353,7 +353,7 @@ object CoreFixtures {
                             <Text textStyle="titleMedium" fontWeight="Bold">Inline Composition &amp; Markdown</Text>
                             <Text textStyle="labelMedium" color="#64748b">NESTED TEXT SPANS &amp; BASELINE ICONS</Text>
                             <Text id="typo-inline-sample" textStyle="bodyLarge">Build native interfaces with <Text fontWeight="Bold" color="#2563eb">Fyre</Text> <Icon name="Bolt" tint="#ea580c" contentDescription="Fast" /> using <Text fontStyle="Italic" color="#7c3aed">nested Text spans</Text>, <Text style="textDecoration(Underline)" color="#0d9488">underlines</Text>, <Text style="textDecoration(LineThrough)" color="#64748b">revisions</Text>, and <Text fontFamily="Monospace" color="#db2777">inline code</Text>.</Text>
-                            <Text textStyle="bodyMedium" color="#475569">Direct inline <Icon name="AutoAwesome" tint="#7c3aed" contentDescription="Sparkles" /> Material Icons align cleanly on the <Text fontWeight="SemiBold" color="#0f172a">text baseline</Text>.</Text>
+                            <Text textStyle="bodyMedium">Direct inline <Icon name="AutoAwesome" tint="#7c3aed" contentDescription="Sparkles" /> Material Icons align cleanly on the <Text fontWeight="SemiBold">text baseline</Text>.</Text>
                             <HorizontalDivider />
                             <Text textStyle="labelMedium" color="#64748b">MARKDOWN ATTRIBUTE</Text>
                             <Text id="typo-markdown-sample" textStyle="bodyLarge" markdown="Native **AnnotatedString** Markdown renders *italics*, **bold**, ~~strikethrough~~, `inline code`, and [Compose Docs](https://developer.android.com/compose)." />

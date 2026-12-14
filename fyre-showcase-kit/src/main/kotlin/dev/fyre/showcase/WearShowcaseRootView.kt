@@ -115,12 +115,16 @@ private val WearDarkColorScheme = darkColorScheme(
 fun WearShowcaseRootView(
     initialRoute: ShowcaseRoute? = null,
     routeRequestVersion: Int = 0,
-    controller: ShowcaseController = remember {
-        ShowcaseController(initialRoute = initialRoute ?: ShowcaseRoute.COUNTER)
+    controller: ShowcaseController = LocalContext.current.applicationContext.let { appCtx ->
+        remember(appCtx) {
+            ShowcaseController(
+                initialRoute = initialRoute ?: ShowcaseRoute.COUNTER,
+                appContext = appCtx,
+            )
+        }
     },
     modifier: Modifier = Modifier,
 ) {
-    val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
@@ -149,9 +153,7 @@ fun WearShowcaseRootView(
 
     DisposableEffect(controller) {
         onDispose {
-            coroutineScope.launch {
-                controller.shutdown()
-            }
+            controller.shutdownAsync()
         }
     }
 
@@ -488,7 +490,11 @@ private fun WearRouteDetailView(
         ) {
             if (session != null) {
                 CompositionLocalProvider(LocalDensity provides watchContentDensity) {
-                    FyreView(session = session, modifier = Modifier.fillMaxSize())
+                    FyreView(
+                        session = session,
+                        modifier = Modifier.fillMaxSize(),
+                        reachability = controller.reachability,
+                    )
                 }
             } else {
                 Box(

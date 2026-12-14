@@ -93,12 +93,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
@@ -196,6 +200,7 @@ object TextAndMediaViews {
                 node = node,
                 modifier = modifier,
                 resolvedStyle = resolvedStyle,
+                kind = FyreShapeKind.RECTANGLE,
                 shape = RectangleShape,
             )
         }
@@ -206,7 +211,9 @@ object TextAndMediaViews {
                 node = node,
                 modifier = modifier,
                 resolvedStyle = resolvedStyle,
+                kind = FyreShapeKind.ROUNDED_RECTANGLE,
                 shape = RoundedCornerShape(radius),
+                cornerRadius = radius,
             )
         }
 
@@ -215,6 +222,7 @@ object TextAndMediaViews {
                 node = node,
                 modifier = modifier,
                 resolvedStyle = resolvedStyle,
+                kind = FyreShapeKind.CIRCLE,
                 shape = CircleShape,
             )
         }
@@ -224,7 +232,8 @@ object TextAndMediaViews {
                 node = node,
                 modifier = modifier,
                 resolvedStyle = resolvedStyle,
-                shape = CircleShape,
+                kind = FyreShapeKind.CAPSULE,
+                shape = RoundedCornerShape(percent = 50),
             )
         }
     }
@@ -976,8 +985,20 @@ object TextAndMediaViews {
             ?: node.attributeValue("model")
         val contentDesc = node.attributeValue("contentDescription")
             ?: node.attributeValue("alt")
-        val contentScale = resolvedStyle.imageStyle.contentScale
-            ?: parseContentScale(node.attributeValue("contentScale"))
+        val explicitScale = resolvedStyle.imageStyle.contentScale
+            ?: node.attributeValue("contentScale")?.let(::parseContentScale)
+        val contentScale = explicitScale
+            ?: if (resolvedStyle.imageStyle.resizable) ContentScale.FillBounds else ContentScale.Fit
+        val renderingMode = resolvedStyle.imageStyle.renderingMode
+            ?: node.attributeValue("renderingMode")
+        val tintColor = resolvedStyle.textStyle.color
+            ?: parseColorString(node.attributeValue("tint") ?: node.attributeValue("color"))
+            ?: LocalContentColor.current
+        val colorFilter = if (renderingMode?.trim()?.equals("template", ignoreCase = true) == true) {
+            ColorFilter.tint(tintColor)
+        } else {
+            null
+        }
         val alpha = node.doubleAttribute("alpha")?.toFloat()?.coerceIn(0f, 1f) ?: 1f
 
         val loadingSlot = node.templateChild("loading")
@@ -1001,35 +1022,50 @@ object TextAndMediaViews {
             return
         }
 
-        var loadState by remember(url, engine) {
-            val cached = engine?.imageLoader?.cached(url)
+        val baseURL = session?.currentURL
+        var loadState by remember(url, baseURL, engine) {
+            val cached = engine?.imageLoader?.cached(url, baseURL = baseURL)
             mutableStateOf<FyreImageLoadState>(
                 if (cached != null) FyreImageLoadState.Success(cached) else FyreImageLoadState.Loading,
             )
         }
+        var dispatchedResultForKey by remember(node.id, url, baseURL) { mutableStateOf(false) }
 
-        LaunchedEffect(url, engine, session?.currentURL, isFrozen) {
+        LaunchedEffect(url, engine, baseURL, isFrozen) {
             if (engine == null) {
                 loadState = FyreImageLoadState.Failure("No FyreEngine available")
-            } else if (loadState !is FyreImageLoadState.Success) {
-                val next = engine.imageLoader.load(url, baseURL = session?.currentURL)
-                loadState = next
-                if (!isFrozen && session != null) {
-                    when (next) {
-                        is FyreImageLoadState.Success -> session.dispatchCustomEvent(
-                            node = node,
-                            name = "load",
-                            detail = mapOf("src" to url),
-                        )
+                return@LaunchedEffect
+            }
+            val current = loadState
+            if (current is FyreImageLoadState.Success) {
+                if (!dispatchedResultForKey && !isFrozen && session != null) {
+                    dispatchedResultForKey = true
+                    session.dispatchCustomEvent(
+                        node = node,
+                        name = "load",
+                        detail = mapOf("src" to url),
+                    )
+                }
+                return@LaunchedEffect
+            }
+            val next = engine.imageLoader.load(url, baseURL = baseURL)
+            loadState = next
+            if (!dispatchedResultForKey && !isFrozen && session != null) {
+                dispatchedResultForKey = true
+                when (next) {
+                    is FyreImageLoadState.Success -> session.dispatchCustomEvent(
+                        node = node,
+                        name = "load",
+                        detail = mapOf("src" to url),
+                    )
 
-                        is FyreImageLoadState.Failure -> session.dispatchCustomEvent(
-                            node = node,
-                            name = "error",
-                            detail = mapOf("src" to url, "message" to next.message),
-                        )
+                    is FyreImageLoadState.Failure -> session.dispatchCustomEvent(
+                        node = node,
+                        name = "error",
+                        detail = mapOf("src" to url, "message" to next.message),
+                    )
 
-                        FyreImageLoadState.Loading -> Unit
-                    }
+                    FyreImageLoadState.Loading -> Unit
                 }
             }
         }
@@ -1042,6 +1078,7 @@ object TextAndMediaViews {
                     modifier = modifier,
                     contentScale = contentScale,
                     alpha = alpha,
+                    colorFilter = colorFilter,
                 )
             }
 
@@ -1071,12 +1108,16 @@ object TextAndMediaViews {
         }
     }
 
+    private enum class FyreShapeKind { RECTANGLE, ROUNDED_RECTANGLE, CIRCLE, CAPSULE }
+
     @Composable
     private fun RenderShapeView(
         node: FyreNode,
         modifier: Modifier,
         resolvedStyle: FyreResolvedStyle,
+        kind: FyreShapeKind,
         shape: Shape,
+        cornerRadius: Dp = 12.dp,
     ) {
         val shapeStyle = resolvedStyle.shapeStyle
         val fillColor = shapeStyle.fillColor
@@ -1087,10 +1128,6 @@ object TextAndMediaViews {
         val strokeColor = shapeStyle.strokeColor ?: parseColorString(node.attributeValue("stroke"))
         val strokeWidth = shapeStyle.strokeWidth ?: parseDpString(node.attributeValue("strokeWidth")) ?: 2.dp
 
-        var shapeMod = modifier.clip(shape)
-        if (strokeColor != null) {
-            shapeMod = shapeMod.border(strokeWidth, strokeColor, shape)
-        }
         val onlyStroke = strokeColor != null &&
             shapeStyle.fillColor == null &&
             node.attributeValue("fill") == null &&
@@ -1098,19 +1135,56 @@ object TextAndMediaViews {
             resolvedStyle.containerColor == null
 
         if (onlyStroke) {
-            Canvas(modifier = shapeMod) {
-                val strokePx = strokeWidth.toPx()
-                when (shape) {
-                    CircleShape -> drawCircle(color = strokeColor, style = Stroke(width = strokePx))
-                    RectangleShape -> drawRect(color = strokeColor, style = Stroke(width = strokePx))
-                    else -> drawRoundRect(
-                        color = strokeColor,
-                        cornerRadius = CornerRadius(12.dp.toPx()),
-                        style = Stroke(width = strokePx),
-                    )
+            // Render a single crisp vector stroke (no double .border() + Canvas overlay).
+            Canvas(modifier = modifier.clip(shape)) {
+                val strokePx = strokeWidth.toPx().coerceAtLeast(0f)
+                val half = strokePx / 2f
+                val insetW = (size.width - strokePx).coerceAtLeast(0f)
+                val insetH = (size.height - strokePx).coerceAtLeast(0f)
+                val strokeStyle = Stroke(width = strokePx)
+                when (kind) {
+                    FyreShapeKind.CIRCLE -> {
+                        val radius = (minOf(size.width, size.height) - strokePx).coerceAtLeast(0f) / 2f
+                        drawCircle(color = strokeColor, radius = radius, style = strokeStyle)
+                    }
+
+                    FyreShapeKind.RECTANGLE -> {
+                        drawRect(
+                            color = strokeColor,
+                            topLeft = Offset(half, half),
+                            size = Size(insetW, insetH),
+                            style = strokeStyle,
+                        )
+                    }
+
+                    FyreShapeKind.ROUNDED_RECTANGLE -> {
+                        val r = (cornerRadius.toPx() - half).coerceAtLeast(0f)
+                        drawRoundRect(
+                            color = strokeColor,
+                            topLeft = Offset(half, half),
+                            size = Size(insetW, insetH),
+                            cornerRadius = CornerRadius(r, r),
+                            style = strokeStyle,
+                        )
+                    }
+
+                    FyreShapeKind.CAPSULE -> {
+                        val pillR = minOf(insetW, insetH) / 2f
+                        drawRoundRect(
+                            color = strokeColor,
+                            topLeft = Offset(half, half),
+                            size = Size(insetW, insetH),
+                            cornerRadius = CornerRadius(pillR, pillR),
+                            style = strokeStyle,
+                        )
+                    }
                 }
             }
         } else {
+            var shapeMod = modifier.clip(shape)
+            if (strokeColor != null) {
+                shapeMod = shapeMod.border(strokeWidth, strokeColor, shape)
+            }
             Box(modifier = shapeMod.background(fillColor, shape))
         }
     }

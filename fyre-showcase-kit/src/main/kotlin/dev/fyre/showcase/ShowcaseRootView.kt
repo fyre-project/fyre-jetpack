@@ -74,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -110,7 +111,9 @@ import java.util.Locale
 fun ShowcaseRootView(
     initialRoute: ShowcaseRoute = ShowcaseRoute.COUNTER,
     routeRequestVersion: Int = 0,
-    controller: ShowcaseController = remember { ShowcaseController(initialRoute = initialRoute) },
+    controller: ShowcaseController = LocalContext.current.applicationContext.let { appCtx ->
+        remember(appCtx) { ShowcaseController(initialRoute = initialRoute, appContext = appCtx) }
+    },
     modifier: Modifier = Modifier,
     targetPlatformOverride: FyreTargetPlatform? = null,
     startWatchInDetail: Boolean = false,
@@ -159,9 +162,7 @@ fun ShowcaseRootView(
 
     DisposableEffect(controller) {
         onDispose {
-            coroutineScope.launch {
-                controller.shutdown()
-            }
+            controller.shutdownAsync()
         }
     }
 
@@ -318,11 +319,11 @@ private val XrSpatialColorScheme = darkColorScheme(
 @Composable
 fun XrShowcaseRootView(
     initialRoute: ShowcaseRoute = ShowcaseRoute.COUNTER,
-    controller: ShowcaseController = remember { ShowcaseController(initialRoute = initialRoute) },
+    controller: ShowcaseController = LocalContext.current.applicationContext.let { appCtx ->
+        remember(appCtx) { ShowcaseController(initialRoute = initialRoute, appContext = appCtx) }
+    },
     modifier: Modifier = Modifier,
 ) {
-    val coroutineScope = rememberCoroutineScope()
-
     LaunchedEffect(controller) {
         controller.start()
     }
@@ -335,9 +336,7 @@ fun XrShowcaseRootView(
 
     DisposableEffect(controller) {
         onDispose {
-            coroutineScope.launch {
-                controller.shutdown()
-            }
+            controller.shutdownAsync()
         }
     }
 
@@ -635,7 +634,11 @@ internal fun XrShowcaseShell(
                                             .weight(1f),
                                     ) {
                                         if (activeSession != null) {
-                                            FyreView(session = activeSession, modifier = Modifier.fillMaxSize())
+                                            FyreView(
+                                                session = activeSession,
+                                                modifier = Modifier.fillMaxSize(),
+                                                reachability = controller.reachability,
+                                            )
                                         } else {
                                             Box(
                                                 modifier = Modifier.fillMaxSize(),
@@ -777,7 +780,11 @@ private fun ShowcaseDetailScaffold(
                     .weight(1f),
             ) {
                 if (session != null) {
-                    FyreView(session = session, modifier = Modifier.fillMaxSize())
+                    FyreView(
+                        session = session,
+                        modifier = Modifier.fillMaxSize(),
+                        reachability = controller.reachability,
+                    )
                 } else {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -1072,7 +1079,7 @@ private fun SourceInspectorSheetContent(
     fillFullHeight: Boolean = false,
 ) {
     val context = LocalContext.current
-    val darkTheme = isSystemInDarkTheme()
+    val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val tabs = InspectorTab.entries
     val selectedTabIndex = tabs.indexOf(controller.inspectorTab).coerceAtLeast(0)
     val sourceText = controller.inspectorSource(tab = controller.inspectorTab, route = route)
