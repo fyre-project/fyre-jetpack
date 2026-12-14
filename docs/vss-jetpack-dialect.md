@@ -18,7 +18,7 @@ Fyre Jetpack implements **VSS 1.0 Core** in `:fyre-bridge` (`LocalVSSParser` & `
 - **CSS Nesting (`&`)** — Compound (`&.compact`, `&[data-pad]`) and descendant (`& .vss-subpanel`) nested rules.
 - **Custom Properties (`--token` / `var(--token, fallback)`)** — Inherited down the VML tree and recomputed incrementally on class or media changes.
 - **Typed DOM Attributes (`attr(name type(<number>|<length>|<color>|<string>), fallback)`)** — Reactive binding to element attributes.
-- **Media Queries (`@media`)** — `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast`, `orientation`, `width`/`height` ranges, `os`, `target` (`android`, `tablet`, `foldable`, `wearos`, `androidtv`, `xr`), `input`, `spatial`, `h-size`, `v-size`, and `dir`.
+- **Media Queries (`@media`)** — `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast`, `orientation`, `width`/`height` ranges, `os`, `target` (`android`, `tablet`, `foldable`, `wear-os`, `android-tv`, `android-xr`), `input`, `spatial`, `h-size`, `v-size`, and `dir`.
 - **Feature Queries (`@supports`)** — O(1) capability queries against `FyreElementRegistry` (`@supports (element(ElevatedCard))`, `@supports (shadow())`, plus memoized modifier signature probes).
 - **`reset;`** — Clears previously accumulated modifiers from lower-priority rules/layers so utility overrides (e.g., `.vss-unstyled { reset; padding(10.dp); }`) take full control.
 - **Interned Style Diffs** — `LocalVMLMockHost` emits minimal `RenderOp.SetInternedStyles` diffs referencing a deduplicated `RenderCommit.styleTable`, updating only affected nodes.
@@ -43,7 +43,7 @@ Fyre Jetpack implements **VSS 1.0 Core** in `:fyre-bridge` (`LocalVSSParser` & `
         }
     }
 
-    @media (target: wearos) {
+    @media (target: wear-os) {
         :root { --card-pad: 10; }
     }
 }

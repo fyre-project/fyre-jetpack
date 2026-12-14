@@ -37,7 +37,8 @@ android {
                 val osName = System.getProperty("os.name").lowercase()
                 val osArch = System.getProperty("os.arch").lowercase()
                 val platform = when {
-                    osName.contains("mac") || osName.contains("darwin") -> "macos-arm64"
+                    osName.contains("mac") || osName.contains("darwin") ->
+                        if (osArch.contains("aarch64") || osArch.contains("arm64")) "macos-arm64" else "macos-x86_64"
                     osArch.contains("aarch64") || osArch.contains("arm64") -> "linux-aarch64"
                     else -> "linux-x86_64"
                 }
@@ -51,6 +52,11 @@ android {
                     }
                     test.systemProperty("java.library.path", combined)
                 }
+                val tckDirProp = System.getProperty("fyre.tck.dir") ?: System.getenv("FYRE_TCK_DIR")
+                if (!tckDirProp.isNullOrBlank()) {
+                    test.systemProperty("fyre.tck.dir", tckDirProp)
+                }
+                test.systemProperty("fyre.repo.root", rootProject.projectDir.absolutePath)
             }
         }
     }

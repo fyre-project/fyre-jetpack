@@ -98,7 +98,7 @@ class JetpackModifierParserTests {
             background(Brush.linearGradient(colors = listOf(#FF0000, #0000FF)));
             testTag('single-quoted');
             contentDescription("double \"quoted\"\nline");
-            customBind(${'$'}selectedValue, :leadingIcon, attr(data-pad type(<length>), 12.dp));
+            customSlots(:leadingIcon, attr(data-pad type(<length>), 12.dp));
             """.trimIndent(),
         )
 
@@ -148,18 +148,25 @@ class JetpackModifierParserTests {
         assertEquals(ModifierExpr.StringLit("single-quoted"), calls[14].arguments[0].value)
         assertEquals(ModifierExpr.StringLit("double \"quoted\"\nline"), calls[15].arguments[0].value)
 
-        // $binding, :slotName, attr(...)
+        // :slotName and one-way attr(...)
         val customArgs = calls[16].arguments.map { it.value }
-        assertEquals(ModifierExpr.BindingRef("selectedValue"), customArgs[0])
-        assertEquals(ModifierExpr.SlotRef("leadingIcon"), customArgs[1])
+        assertEquals(ModifierExpr.SlotRef("leadingIcon"), customArgs[0])
         assertEquals(
             ModifierExpr.AttrRef(
                 name = "data-pad",
                 typeHint = "length",
                 fallback = ModifierExpr.NumberLit(12.0, "dp"),
             ),
-            customArgs[2],
+            customArgs[1],
         )
+
+        // Legacy $-prefixed syntax is rejected cleanly (never crashes or parses as binding)
+        val rejectedDollar = ModifierSyntaxParser.parse("isPresented(${'$'}selectedValue)")
+        assertTrue(rejectedDollar.error is ModifierSyntaxError.DisallowedConstruct)
+
+        // >16-digit hex integer literal returns clean syntax error (never throws NumberFormatException)
+        val overflowHex = ModifierSyntaxParser.parse("background(0x12345678901234567)")
+        assertTrue(overflowHex.error is ModifierSyntaxError.UnexpectedToken)
 
         // Verify attr(...) runtime resolution with attribute present vs. missing fallback.
         val nodeWithAttr = FyreNode(
@@ -169,8 +176,8 @@ class JetpackModifierParserTests {
             initialAttributes = mapOf("data-pad" to "20dp"),
         )
         val nodeMissingAttr = FyreNode(id = 2L, kind = FyreNodeKind.ELEMENT, tagName = "Box")
-        assertEquals(20.dp, ModifierValueResolvers.resolveDp(customArgs[2], nodeWithAttr))
-        assertEquals(12.dp, ModifierValueResolvers.resolveDp(customArgs[2], nodeMissingAttr))
+        assertEquals(20.dp, ModifierValueResolvers.resolveDp(customArgs[1], nodeWithAttr))
+        assertEquals(12.dp, ModifierValueResolvers.resolveDp(customArgs[1], nodeMissingAttr))
     }
 
     @Test

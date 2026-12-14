@@ -1,5 +1,7 @@
 package dev.fyre.jetpack.core
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +19,7 @@ import dev.fyre.bridge.LocalVMLParser
  * All tree construction and traversal helpers are strictly iterative to guarantee stack safety
  * on deeply nested documents (2,000+ levels).
  */
+@Stable
 class FyreNode(
     val id: FyreNodeID,
     val kind: FyreNodeKind,
@@ -147,15 +150,40 @@ class FyreNode(
         applyAttributes(newAttributes.toMap())
     }
 
-    internal fun applyServerControlState(state: FyreControlState) {
-        controlState = state
-        serverControlSyncRevision += 1L
+    /** Strictly monotonic per-node client edit revision (`1UL, 2UL, ...`), echoed by server acks. */
+    val outboundEditRevisionULong: ULong
+        get() = outboundEditRevision.toULong()
+
+    internal fun applyServerControlState(
+        state: FyreControlState,
+        acknowledgedEditRevision: ULong = 0UL,
+    ): Boolean {
+        val localRev = outboundEditRevision.toULong()
+        // Per client-spec v1.2.0 §4.4:
+        // - acknowledgedEditRevision == 0UL: authoritative server-initiated override (ALWAYS apply).
+        // - 0UL < acknowledgedEditRevision < localRev: stale echo superseded by newer local edits (IGNORE).
+        // - acknowledgedEditRevision >= localRev: acknowledged; preserve cursor/draft if unchanged,
+        //   or apply server transformation if different.
+        if (acknowledgedEditRevision == 0UL) {
+            controlState = state
+            serverControlSyncRevision += 1L
+            return true
+        }
+        if (acknowledgedEditRevision < localRev) {
+            return false
+        }
+        if (controlState != state) {
+            controlState = state
+            serverControlSyncRevision += 1L
+        }
+        return true
     }
 
-    internal fun recordOutboundEdit(state: FyreControlState): Long {
+    internal fun recordOutboundEdit(state: FyreControlState): ULong {
         controlState = state
-        outboundEditRevision += 1L
-        return outboundEditRevision
+        val next = outboundEditRevision.toULong() + 1UL
+        outboundEditRevision = next.toLong()
+        return next
     }
 
     /** Produces an immutable, deeply-detached [FyreNodeSnapshot] iteratively. */
@@ -234,6 +262,7 @@ class FyreNode(
 /**
  * Immutable detached snapshot of a [FyreNode] subtree with iterative conversion and equality.
  */
+@Immutable
 class FyreNodeSnapshot(
     val id: FyreNodeID,
     val kind: FyreNodeKind,

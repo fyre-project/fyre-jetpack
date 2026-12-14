@@ -25,14 +25,14 @@ object LocalVMLParser {
     fun parse(vml: String, startingNodeID: FyreNodeID = 1L): ParseResult {
         if (vml.isBlank()) throw LocalVMLParseException.EmptyInput()
 
-        val effectiveStart = if (startingNodeID <= 0L) 1L else startingNodeID
-        val envelopeBytes = NativeCraneMock.nativeVmlParse(
+        val effectiveStart = if (startingNodeID == 0L) 1L else startingNodeID
+        val envelopeBytes = NativeCraneMock.nativeVmlParseEx(
             vmlBytes = vml.toByteArray(Charsets.UTF_8),
             startNodeId = effectiveStart,
             extractEnvelope = false,
         ) ?: throw LocalVMLParseException.XmlParseError("Native VML parser returned null", 1, 1)
 
-        val envelope = CraneWireCodec.decodeVmlParseEnvelope(envelopeBytes)
+        val envelope = CraneWireCodec.decodeVmlParseExEnvelope(envelopeBytes)
         if (envelope.status != NativeCraneMock.STATUS_OK) {
             val detail = if (envelope.payload.isNotEmpty()) {
                 String(envelope.payload, Charsets.UTF_8)
@@ -42,7 +42,11 @@ object LocalVMLParser {
             if (detail.equals("Empty VML document", ignoreCase = true)) {
                 throw LocalVMLParseException.EmptyInput()
             }
-            throw LocalVMLParseException.XmlParseError(detail = detail, line = 1, column = 1)
+            throw LocalVMLParseException.XmlParseError(
+                detail = detail,
+                line = envelope.errLine,
+                column = envelope.errCol,
+            )
         }
 
         val rawRoot = CraneWireCodec.decodeSubtreeNode(envelope.payload)
@@ -56,6 +60,48 @@ object LocalVMLParser {
             nextNodeID = envelope.nextNodeId,
             nodeCount = nodeCount,
         )
+    }
+
+    /**
+     * Parses a VML 2.0/2.1 document using `crane-mock`'s full envelope extraction (`extractEnvelope = true`),
+     * returning the body tree alongside extracted `<head>` title, `<link rel="stylesheet">`, inline `<style>`,
+     * `<FontFace>` payloads, and direct-child `<head>` lifecycle templates.
+     */
+    @Throws(LocalVMLParseException::class)
+    fun parseEnvelope(vml: String, startingNodeID: FyreNodeID = 1L): FyreEnvelopeResult {
+        if (vml.isBlank()) throw LocalVMLParseException.EmptyInput()
+
+        val effectiveStart = if (startingNodeID == 0L) 1L else startingNodeID
+        val envelopeBytes = NativeCraneMock.nativeVmlParseEx(
+            vmlBytes = vml.toByteArray(Charsets.UTF_8),
+            startNodeId = effectiveStart,
+            extractEnvelope = true,
+        ) ?: throw LocalVMLParseException.XmlParseError("Native VML parser returned null", 1, 1)
+
+        val envelope = CraneWireCodec.decodeVmlParseExEnvelope(envelopeBytes)
+        if (envelope.status != NativeCraneMock.STATUS_OK) {
+            val detail = if (envelope.payload.isNotEmpty()) {
+                String(envelope.payload, Charsets.UTF_8)
+            } else {
+                "Malformed XML document"
+            }
+            if (detail.equals("Empty VML document", ignoreCase = true)) {
+                throw LocalVMLParseException.EmptyInput()
+            }
+            throw LocalVMLParseException.XmlParseError(
+                detail = detail,
+                line = envelope.errLine,
+                column = envelope.errCol,
+            )
+        }
+
+        val decoded = CraneWireCodec.decodeVmlEnvelopePayload(envelope.payload, nextNodeID = envelope.nextNodeId)
+        val (normalizedRoot, _) = normalizeComposeTree(decoded.root)
+        val normalizedTemplates = decoded.lifecycleTemplates.map { tmpl ->
+            val (normTmplRoot, _) = normalizeComposeTree(tmpl.root)
+            tmpl.copy(root = normTmplRoot)
+        }
+        return decoded.copy(root = normalizedRoot, lifecycleTemplates = normalizedTemplates)
     }
 
     /**

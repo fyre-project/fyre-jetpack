@@ -37,12 +37,6 @@ android {
         compose = true
     }
 
-    packaging {
-        resources {
-            excludes += "native/**"
-        }
-    }
-
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
@@ -50,7 +44,8 @@ android {
                 val osName = System.getProperty("os.name").lowercase()
                 val osArch = System.getProperty("os.arch").lowercase()
                 val platform = when {
-                    osName.contains("mac") || osName.contains("darwin") -> "macos-arm64"
+                    osName.contains("mac") || osName.contains("darwin") ->
+                        if (osArch.contains("aarch64") || osArch.contains("arm64")) "macos-arm64" else "macos-x86_64"
                     osArch.contains("aarch64") || osArch.contains("arm64") -> "linux-aarch64"
                     else -> "linux-x86_64"
                 }

@@ -131,12 +131,14 @@ import dev.fyre.bridge.LocalVMLParser
 import dev.fyre.jetpack.core.FyreEngine
 import dev.fyre.jetpack.core.FyreImageLoadState
 import dev.fyre.jetpack.core.FyreNode
+import dev.fyre.jetpack.core.FyreUrlContext
 import dev.fyre.jetpack.core.LocalFyreEngine
 import dev.fyre.jetpack.core.LocalFyreIsFrozenSnapshot
 import dev.fyre.jetpack.core.LocalFyreLifecycleContext
 import dev.fyre.jetpack.core.LocalFyreModifierParser
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
+import dev.fyre.jetpack.core.SafeAttributes
 import dev.fyre.jetpack.modifiers.FyreResolvedStyle
 import dev.fyre.jetpack.modifiers.ModifierParser
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseColorString
@@ -206,7 +208,7 @@ object TextAndMediaViews {
         }
 
         registry.registerElement("RoundedRectangle") { node, modifier, resolvedStyle ->
-            val radius = parseDpString(node.attributeValue("cornerRadius")) ?: 12.dp
+            val radius = (parseDpString(node.attributeValue("cornerRadius")) ?: 12.dp).coerceAtLeast(0.dp)
             RenderShapeView(
                 node = node,
                 modifier = modifier,
@@ -849,11 +851,18 @@ object TextAndMediaViews {
                 if (closeBracket in (i + 2) until (end - 2) && source[closeBracket + 1] == '(') {
                     val closeParen = source.indexOf(')', startIndex = closeBracket + 2)
                     if (closeParen in (closeBracket + 3) until end) {
-                        val url = source.substring(closeBracket + 2, closeParen).trim()
-                        if (url.isNotEmpty()) {
+                        val rawUrl = source.substring(closeBracket + 2, closeParen).trim()
+                        val safeUrl = SafeAttributes.sanitizeUrl(
+                            raw = rawUrl,
+                            context = FyreUrlContext.LINK,
+                            emitDiagnostic = true,
+                            attributeName = "markdown",
+                            tagName = "Text",
+                        )
+                        if (safeUrl != null) {
                             withLink(
                                 LinkAnnotation.Url(
-                                    url = url,
+                                    url = safeUrl,
                                     styles = TextLinkStyles(
                                         style = SpanStyle(
                                             color = linkColor,
@@ -864,9 +873,12 @@ object TextAndMediaViews {
                             ) {
                                 appendMarkdownSlice(source, i + 1, closeBracket, codeBackground, linkColor, depth + 1)
                             }
-                            i = closeParen + 1
-                            continue
+                        } else {
+                            // Unsafe URL stripped — render link label as inert plain text.
+                            appendMarkdownSlice(source, i + 1, closeBracket, codeBackground, linkColor, depth + 1)
                         }
+                        i = closeParen + 1
+                        continue
                     }
                 }
             }
@@ -1126,7 +1138,7 @@ object TextAndMediaViews {
             ?: parseColorString(node.attributeValue("fill") ?: node.attributeValue("color"))
             ?: MaterialTheme.colorScheme.primary
         val strokeColor = shapeStyle.strokeColor ?: parseColorString(node.attributeValue("stroke"))
-        val strokeWidth = shapeStyle.strokeWidth ?: parseDpString(node.attributeValue("strokeWidth")) ?: 2.dp
+        val strokeWidth = (shapeStyle.strokeWidth ?: parseDpString(node.attributeValue("strokeWidth")) ?: 2.dp).coerceAtLeast(0.dp)
 
         val onlyStroke = strokeColor != null &&
             shapeStyle.fillColor == null &&

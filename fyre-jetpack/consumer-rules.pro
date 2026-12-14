@@ -32,10 +32,14 @@
     public byte[] invoke(long, long, java.lang.String, byte[]);
 }
 
-# 2. Strip verbose Android diagnostic Logcat printing in Release builds.
+# 2. Strip verbose Android diagnostic Logcat printing and DevTools hooks in Release builds.
 # Note: @Composable overlays (FyreDiagnosticsOverlay / FyreNodeHighlightOverlay) are gated cleanly
-# at runtime via `FyreView(showDebugOverlays = ...)` rather than `-assumenosideeffects`, which is
-# unsafe on @Composable methods because stripping them corrupts Compose's Composer slot table.
+# at runtime via `BuildConfig.DEBUG` rather than `-assumenosideeffects`, which is unsafe on
+# @Composable methods because stripping them corrupts Compose's Composer slot table.
 -assumenosideeffects class dev.fyre.jetpack.core.FyreDiagnostics {
     private static void logToAndroid(...);
+}
+-assumenosideeffects class dev.fyre.jetpack.core.FyreEngine {
+    public java.lang.Object startDevTools(...);
+    public void stopDevTools(...);
 }

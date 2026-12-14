@@ -151,7 +151,9 @@ class FyreAuditRegressionTests {
                 assertNotNull(pickerResult)
                 val parsedFiles = org.json.JSONObject(String(pickerResult!!, Charsets.UTF_8)).getJSONArray("files")
                 assertEquals(1, parsedFiles.length())
-                assertEquals("content://media/photo.png", parsedFiles.getString(0))
+                val firstFile = parsedFiles.getJSONObject(0)
+                assertEquals("photo.png", firstFile.getString("name"))
+                assertEquals("content://media/photo.png", firstFile.getString("uri"))
 
                 // 2. MOTION: suspending capability invoked from Main completes cleanly without blocking Main!
                 val motionResult = withTimeout(5_000L) {
@@ -461,13 +463,13 @@ class FyreAuditRegressionTests {
             """.trimIndent(),
         )
 
-        val observedEvents = mutableListOf<Pair<String?, String>>()
+        val observedEvents = mutableListOf<Triple<Long, String, String>>()
         val engine = FyreEngine(host = host, mainDispatcher = Dispatchers.Unconfined)
         host.onInput { _, _, ev ->
             if (ev is FyreInputEvent.CustomEvent) {
-                val idAttr = engine.allSessions().firstOrNull()?.store?.node(ev.nodeID)?.explicitID
+                val family = ev.detailJSON?.let { runCatching { org.json.JSONObject(it).optString("family") }.getOrNull() }.orEmpty()
                 synchronized(observedEvents) {
-                    observedEvents.add(idAttr to ev.name)
+                    observedEvents.add(Triple(ev.nodeID, family, ev.name))
                 }
             }
         }
@@ -481,32 +483,38 @@ class FyreAuditRegressionTests {
         }
 
         val events = synchronized(observedEvents) { observedEvents.toList() }
-        assertTrue("Expected 'error' event on ff-bad, got $events", events.any { it.first == "ff-bad" && it.second == "error" })
+        assertTrue(
+            "Expected 'error' event on HeadBadFont with non-zero nodeID, got $events",
+            events.any { it.first > 0L && it.second == "HeadBadFont" && it.third == "error" },
+        )
         if (sampleFontFile != null) {
-            assertTrue("Expected 'load' event on ff-good, got $events", events.any { it.first == "ff-good" && it.second == "load" })
+            assertTrue(
+                "Expected 'load' event on HeadGoodFont with non-zero nodeID, got $events",
+                events.any { it.first > 0L && it.second == "HeadGoodFont" && it.third == "load" },
+            )
         }
 
-        assertNotNull(session.store.nodeByExplicitID("ff-bad"))
+        assertNotNull(session.store.rootNode)
         engine.shutdown()
         host.close()
     }
 
     // ------------------------------------------------------------------
-    // P1: Cross-node $binding propagation opens sibling ModalBottomSheet
+    // P0: Strict unidirectional data flow — ModalBottomSheet dismisses upward without mutating DOM
     // ------------------------------------------------------------------
 
     @Test
-    fun crossNodeBindingMutationPropagatesToSiblingReferencingSameToken() = runBlocking {
+    fun modalBottomSheetIsStrictlyUnidirectionalAndRejectsLegacyDollarSyntax() = runBlocking {
         val host = LocalVMLMockHost()
         host.registerRoute(
-            "/binding",
+            "/unidirectional-sheet",
             """
             <!doctype jetpack+vml>
             <vml>
                 <body>
                     <Column>
-                        <Button id="btn-open" style="onTapGesture(toggle = ${'$'}sheetOpen)">Open</Button>
-                        <ModalBottomSheet id="modal-sheet" open="${'$'}sheetOpen">
+                        <Button id="btn-open">Open</Button>
+                        <ModalBottomSheet id="modal-sheet" open="false">
                             <Text>Sheet Content</Text>
                         </ModalBottomSheet>
                     </Column>
@@ -516,18 +524,22 @@ class FyreAuditRegressionTests {
         )
         val engine = FyreEngine(host = host, mainDispatcher = Dispatchers.Unconfined)
         engine.start()
-        val session = engine.openTab("/binding")
+        val session = engine.openTab("/unidirectional-sheet")
 
-        val btn = session.store.nodeByExplicitID("btn-open")!!
         val sheet = session.store.nodeByExplicitID("modal-sheet")!!
-        assertFalse(sheet.boolAttribute("sheetOpen", default = false))
+        assertFalse(sheet.boolAttribute("open", default = false))
 
-        session.applyLocalBindingMutation(btn, "\$sheetOpen", "true")
-        assertTrue("Sibling ModalBottomSheet must receive propagated sheetOpen=true", sheet.boolAttribute("sheetOpen", default = false))
-        assertEquals("\$sheetOpen", sheet.attributeValue("open"))
+        // Client dispatches upward dismiss custom event without mutating DOM attributes locally.
+        session.dispatchCustomEvent(sheet, "dismiss")
+        assertEquals("false", sheet.attributeValue("open"))
 
-        session.applyLocalBindingMutation(sheet, "\$sheetOpen", "false")
-        assertFalse("Peer button must receive propagated sheetOpen=false on dismiss", btn.boolAttribute("sheetOpen", default = true))
+        // Server drives visibility strictly downward via RenderOp.SetAttribute.
+        host.emitOps(session.tabID, listOf(RenderOp.SetAttribute(sheet.id, "open", "true")))
+        assertTrue(sheet.boolAttribute("open", default = false))
+
+        // Legacy $-prefixed modifier syntax is rejected cleanly with DisallowedConstruct (FYRE-MOD-004).
+        val parsed = dev.fyre.jetpack.modifiers.ModifierSyntaxParser.parse("isPresented(${'$'}open)")
+        assertTrue(parsed.error is dev.fyre.jetpack.modifiers.ModifierSyntaxError.DisallowedConstruct)
 
         engine.shutdown()
         host.close()

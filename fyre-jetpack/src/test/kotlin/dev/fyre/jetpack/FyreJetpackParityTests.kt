@@ -1001,7 +1001,7 @@ class FyreJetpackParityTests {
             assertEquals(FyreTargetPlatform.ANDROID_XR, xrProfile.target)
             assertEquals(FyrePrimaryInput.GAZE, xrProfile.input)
             assertEquals(FyreSpatialMode.WINDOW, xrProfile.spatial)
-            assertTrue(xrProfile.acceptHeaderValue.contains("target=xr"))
+            assertTrue(xrProfile.acceptHeaderValue.contains("target=android-xr"))
             assertTrue(xrProfile.acceptHeaderValue.contains("spatial=window"))
         } finally {
             resetHardwareState()

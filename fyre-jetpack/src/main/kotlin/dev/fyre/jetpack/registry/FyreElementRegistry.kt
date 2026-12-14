@@ -104,6 +104,10 @@ class FyreElementRegistry {
         renderer: FyreElementRenderer,
     ) {
         if (name.isBlank()) return
+        if (name in RESERVED_ENVELOPE_TAGS) {
+            FyreDiagnostics.reservedTag(name)
+            return
+        }
         lock.write {
             elements[name] = renderer
             elementsLowercaseIndex[name.lowercase()] = name
@@ -302,6 +306,11 @@ class FyreElementRegistry {
         const val DIALECT_COMPOSE: String = "jetpack"
         const val VSS_MEDIA_TYPE: String = "text/jetpack+vss"
 
+        /** The 9 exact lowercase reserved VML 2.1.0 envelope tags (`FYRE-TAG-004`). */
+        val RESERVED_ENVELOPE_TAGS: Set<String> = setOf(
+            "vml", "head", "body", "title", "meta", "link", "script", "style", "template",
+        )
+
         private val TEXT_CONTEXT_TAGS = setOf(
             "Text",
             "AnimatedCounter",
@@ -319,6 +328,7 @@ class FyreElementRegistry {
             "SuggestionChip",
             "Tab",
             "ListItem",
+            "Link",
             "NavigationLink",
             "ContentUnavailableView",
             "DisclosureGroup",
@@ -417,11 +427,11 @@ class FyreElementRegistry {
                 "Button", "FilledTonalButton", "OutlinedButton", "TextButton", "ElevatedButton", "IconButton",
                 "FilledIconButton", "FilledTonalIconButton", "OutlinedIconButton",
                 "FloatingActionButton", "SmallFloatingActionButton", "LargeFloatingActionButton", "ExtendedFloatingActionButton",
-                "NavigationLink",
+                "Link", "NavigationLink",
                 -> FyreElementDescriptor(
                     tagName = tagName,
-                    observedAttributes = listOf("text", "title", "disabled", "action", "href", "destination"),
-                    defaultAriaRole = if (tagName == "NavigationLink") "link" else "button",
+                    observedAttributes = listOf("text", "title", "disabled", "action", "href", "destination", "url"),
+                    defaultAriaRole = if (tagName == "Link" || tagName == "NavigationLink") "link" else "button",
                     contextSpecificModifiers = target != FyreModifierTarget.VIEW,
                     modifierTarget = target,
                     dispatchedEvents = listOf("click"),

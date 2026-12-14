@@ -154,11 +154,11 @@ object FyreSyntaxHighlighter {
                     i = cursor
                     continue
                 }
-                // CSS custom property --token or $binding
-                if ((ch == '-' && i + 1 < len && source[i + 1] == '-') || ch == '$') {
-                    var cursor = i + 1
+                // CSS custom property --token
+                if (ch == '-' && i + 1 < len && source[i + 1] == '-') {
+                    var cursor = i + 2
                     while (cursor < len && isNameChar(source[cursor])) cursor += 1
-                    if (cursor > i + 1) {
+                    if (cursor > i + 2) {
                         addStyle(SpanStyle(color = palette.variable), i, cursor)
                         i = cursor
                         continue

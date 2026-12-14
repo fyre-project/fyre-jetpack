@@ -5,14 +5,14 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.round
 
-/** Device family targets for RFC 9110 `Accept: text/jetpack+vml; target=...` negotiation (VML 2.0 §4). */
+/** Device family targets for RFC 9110 `Accept: text/jetpack+vml; target=...` negotiation (client-spec v1.2.0 §2.2). */
 enum class FyreTargetPlatform(val wireValue: String) {
     ANDROID("android"),
     TABLET("tablet"),
     FOLDABLE("foldable"),
-    WEAR_OS("wearos"),
-    ANDROID_TV("androidtv"),
-    ANDROID_XR("xr");
+    WEAR_OS("wear-os"),
+    ANDROID_TV("android-tv"),
+    ANDROID_XR("android-xr");
 
     val defaultPrimaryInput: FyrePrimaryInput
         get() = when (this) {
@@ -25,7 +25,15 @@ enum class FyreTargetPlatform(val wireValue: String) {
     companion object {
         fun fromWireValue(raw: String?): FyreTargetPlatform? {
             val normalized = raw?.trim()?.lowercase() ?: return null
-            return entries.firstOrNull { it.wireValue == normalized }
+            return when (normalized) {
+                "android" -> ANDROID
+                "tablet" -> TABLET
+                "foldable" -> FOLDABLE
+                "wear-os", "wearos" -> WEAR_OS
+                "android-tv", "androidtv" -> ANDROID_TV
+                "android-xr", "androidxr", "xr" -> ANDROID_XR
+                else -> entries.firstOrNull { it.wireValue == normalized }
+            }
         }
     }
 }

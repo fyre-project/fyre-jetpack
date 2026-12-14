@@ -8,19 +8,21 @@
 
 # Fyre Jetpack
 
-A native Jetpack Compose Material 3 runtime for **VML (`text/jetpack+vml`)** and **View Style Sheets (`text/jetpack+vss` & `text/vss`)** on Android.
+A native Jetpack Compose Material 3 runtime for **VML 2.1.0 (`text/jetpack+vml`)** and **View Style Sheets 1.1.0 (`text/jetpack+vss` & `text/vss`)** on Android, conforming to **`client-spec v1.2.0`** and backed by **`crane-mock v0.3.0`** (16 KB ELF page-aligned Android `.so` + macOS/Linux JVM JNI libraries).
 
-Fyre Jetpack translates live server-driven VML trees, atomic `RenderOp` diffs, and VSS 1.0 Core stylesheets into reactive Material 3 Compose UIs across Android phones, tablets, foldables, Wear OS, Android TV, and Android XR.
+Fyre Jetpack translates live server-driven VML trees, atomic `RenderOp` diffs, and VSS 1.1.0 Core stylesheets into reactive Material 3 Compose UIs with strictly unidirectional data flow (`InputEvent` tags `0..6` only — no client-side two-way DOM attribute writebacks).
 
 ## Modules
 
 | Module | Description |
 | --- | --- |
-| **`:fyre-bridge`** | JVM/Android host protocol (`FyreEngineHost`), `RenderCommit` / `RenderOp` wire types (`FYRE_WIRE_V1`), `FyreControlState`, `FyreClientProfile` (RFC 9110 `Accept: text/jetpack+vml`), `GeometrySnapshot`, `LocalVMLParser`, `LocalVSSEngine`, `LocalVMLMockHost`, and `ProgrammaticMockHost` backed by the shared Zig [`crane-mock`](https://github.com/fyre-project/crane-mock) engine via JNI. |
-| **`:fyre-jetpack`** | Jetpack Compose Material 3 runtime (`FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreElementRegistry`, `ModifierSyntaxParser`, LRU-cached `ModifierParser`, 4-tier `FyreLifecycleTemplateStore`, `FyreFontRegistry`, `FyreImageLoader`, rich `<Text>` Markdown/inline spans/formatters, Compose animation views, `FullScreenDialog` / `ModalBottomSheet`, and `FyreDiagnostics`). |
-| **`:fyre-showcase-kit`** | Interactive **16-screen multi-device Material 3 showcase** at full parity with `liveview-client-swiftui` (`ShowcaseRoute`, `ShowcaseController`, adaptive `ShowcaseRootView`, 10-foot `TvShowcaseRootView`, circular OLED `WearShowcaseRootView`, spatial `XrShowcaseRootView`, VML fixtures, procedural `ShowcaseImageResourceFetcher`, Google Fonts live loader, and external `/styles/tokens.vss` + `/styles/jetpack.vss` stylesheets). |
-| **`:app`** | Multi-device Android application (`MainActivity`, `dev.fyre.showcase`) supporting Phone, Tablet, Foldable, Android TV (`LEANBACK_LAUNCHER`), and Android XR with `--es route <path>` deep-link support. |
-| **`:app-wear`** | Standalone Wear OS application (`WearMainActivity`, `dev.fyre.showcase.wear`) mounting `WearShowcaseRootView` with circular OLED bezel safety and `--es route <path>` deep-link support. |
+| **`:fyre-bridge`** | JVM/Android host protocol (`FyreEngineHost`), bounded `RenderCommit` / `RenderOp` wire codec (`FYRE_WIRE_V1`), `FyreControlState`, `FyreClientProfile` (RFC 9110 `Accept: text/jetpack+vml`), lock-guarded `GeometrySnapshot`, `LocalVMLParser`, `LocalVSSEngine`, `LocalVMLMockHost`, and `ProgrammaticMockHost` backed by [`crane-mock`](https://github.com/fyre-project/crane-mock) `v0.3.0` via JNI. |
+| **`:fyre-jetpack`** | Jetpack Compose Material 3 runtime AAR (bundling 16 KB aligned `arm64-v8a` & `x86_64` `libcrane_mock.so` with zero dangerous Android permissions): `FyreEngine`, `FyreTabSession`, `FyreView`, atomic `FyreNodeStore`, `FyreElementRegistry`, bounded `ModifierSyntaxParser`, LRU-cached `ModifierParser`, `SafeAttributes` URL sanitizer, origin-keyed 4-tier `FyreLifecycleTemplateStore`, `FyreFontRegistry`, `FyreImageLoader`, rich `<Text>`, Compose animation views, `FullScreenDialog` / `ModalBottomSheet`, and 23-code `FyreDiagnostics`. |
+| **`:fyre-location`**, **`:fyre-motion`**, **`:fyre-notifications`** | Opt-in privacy-isolated Layer-3 capability modules (`fyre.geolocation`, `fyre.motion`, `fyre.notifications`) so core `:fyre-jetpack` never pulls dangerous permissions. |
+| **`:fyre-showcase-kit`** | Interactive **16-screen multi-device Material 3 showcase** (`ShowcaseRoute`, `ShowcaseController`, `ShowcaseViewModel`, adaptive `ShowcaseRootView`, 10-foot `TvShowcaseRootView`, circular OLED `WearShowcaseRootView`, spatial `XrShowcaseRootView`, VML fixtures, procedural `ShowcaseImageResourceFetcher`, Google Fonts live loader, and external `/styles/tokens.vss` + `/styles/jetpack.vss` stylesheets). |
+| **`:app`** | Multi-device Android application (`MainActivity`, `dev.fyre.showcase`) retaining its live `ShowcaseController` across configuration changes via `ShowcaseViewModel`, with `--es route <path>` deep-link support. |
+| **`:app-wear`** | Standalone Wear OS application (`WearMainActivity`, `dev.fyre.showcase.wear`) mounting `WearShowcaseRootView` with circular OLED bezel safety and `ShowcaseViewModel` retention. |
+| **`:fyre-starter`** (`Example/FyreStarter`) | Minimal standalone Android starter app with `FyreStarterViewModel` configuration-change session preservation. |
 
 ## 16-Screen Showcase Catalog
 
@@ -114,20 +116,35 @@ fun HelloFyreScreen() {
 }
 ```
 
-## Multi-Device Launcher (`./scripts/run-showcase.sh`)
+## Form-Factor Scope (Phone, Tablet, Foldable, Wear OS, Android TV, Android XR)
 
-Use `./scripts/run-showcase.sh` (auto-detects Android Studio's JBR and `~/Library/Android/sdk`) to build, test, and launch across all 6 Android device families:
+Core `:fyre-jetpack` renders all VML elements using standard **Jetpack Compose Material 3** (`androidx.compose.material3`) and **Foundation** APIs, and negotiates canonical RFC 9110 `Accept` targets (`android`, `tablet`, `foldable`, `wear-os`, `android-tv`, `android-xr`) along with live `@media (target: ...)` reactivity:
 
-| Target | Command | Default AVD | Module / APK | Tailored UI Shell |
+- **Phone, Tablet & Foldable (Production Material 3):** Full adaptive navigation drawer (`ModalNavigationDrawer` / `PermanentNavigationDrawer`), foldable posture detection (`flat` / `folded` / `unfolded`), edge-to-edge safe-area & IME physical TRBL `CSSEnv`, and `ViewModel`-backed session retention across configuration changes.
+- **Wear OS (`target=wear-os` — Material 3 Circular Shell):** Tested and supported via `WearShowcaseRootView` (`:app-wear`) with round-screen bezel insets, pure-black OLED Material 3 color scheme, compact scale density, and a `1024×1024` Wear image cap in `FyreImageLoader`. *Scope note:* `:fyre-jetpack` does **not** currently link `androidx.wear.compose` (e.g., `ScalingLazyColumn`, `TimeText`, rotary RSB input); Wear OS renders through standard Material 3 Compose components inside a circular-safe shell.
+- **Android TV (`target=android-tv` — Material 3 10-Foot Shell):** Tested and supported via `TvShowcaseRootView` (`:app`, `LEANBACK_LAUNCHER`), 10-foot overscan-safe margins, high-contrast D-pad focus rings, and `KEYCODE_DPAD_CENTER` (`Key.DirectionCenter`) → `InputEvent.Activate` mapping in `NodeView`. *Scope note:* `:fyre-jetpack` does **not** currently link `androidx.tv:tv-material`; TV renders through standard Material 3 Compose components with focus/D-pad handling.
+- **Android XR (`target=android-xr` — Material 3 Floating-Panel Preview Shell):** Supported via `XrShowcaseRootView` with `target=android-xr` negotiation and floating-glass Material 3 panels. *Scope note:* `:fyre-jetpack` does **not** currently link `androidx.xr.compose` spatial scene/Subspace APIs; XR currently runs as a 2D spatial-styled window shell.
+
+## Multi-Device Launcher & Conformance Verification
+
+Use `./scripts/run-showcase.sh` (auto-detects Android Studio's JBR and `~/Library/Android/sdk`) to build, test, and launch across device targets, or `./scripts/run-tck-adapter.sh` to run the cross-client `fyre-tck` conformance suite:
+
+| Target | Command | Default AVD | Module / APK | UI Shell |
 | --- | --- | --- | --- | --- |
 | **Phone** | `./scripts/run-showcase.sh phone [--route /vss]` | `dine_pixel_8` | `:app` | Compact Material 3 `ModalNavigationDrawer` + `TopAppBar` |
 | **Tablet** | `./scripts/run-showcase.sh tablet [--route /vss]` | `fyre_tablet` | `:app` | Wide `PermanentNavigationDrawer` split workspace (`>= 840dp`) |
 | **Foldable** | `./scripts/run-showcase.sh fold [--route /vss]` | `fyre_fold` | `:app` | Adaptive hinge-aware Material 3 drawer + `target=foldable` |
-| **Android TV** | `./scripts/run-showcase.sh tv [--route /vss]` | `fyre_tv` | `:app` | 10-foot overscan-safe D-pad focusable `TvShowcaseRootView` |
-| **Wear OS Watch** | `./scripts/run-showcase.sh watch [--route /vss]` | `fyre_watch` | `:app-wear` | Circular OLED `WearShowcaseRootView` pill picker & detail |
-| **Android XR** | `./scripts/run-showcase.sh xr [--route /vss]` | `fyre_xr` | `:app` | Spatial floating-glass `XrShowcaseRootView` + `spatial=window` |
+| **Android TV** | `./scripts/run-showcase.sh tv [--route /vss]` | `fyre_tv` | `:app` | 10-foot overscan-safe Material 3 D-pad focusable `TvShowcaseRootView` |
+| **Wear OS Watch** | `./scripts/run-showcase.sh watch [--route /vss]` | `fyre_watch` | `:app-wear` | Circular OLED Material 3 `WearShowcaseRootView` pill picker & detail |
+| **Android XR** | `./scripts/run-showcase.sh xr [--route /vss]` | `fyre_xr` | `:app` | Material 3 floating-glass window shell `XrShowcaseRootView` |
 
 ```bash
+# Run the Fyre TCK conformance suite (wire v0.3.0, store atomicity, URL security, capabilities, VSS)
+./scripts/run-tck-adapter.sh
+
+# Run performance benchmarks
+./scripts/benchmark.sh
+
 # Inspect all 6 targets, installed AVDs, and active ADB devices
 ./scripts/run-showcase.sh list
 
@@ -136,15 +153,6 @@ Use `./scripts/run-showcase.sh` (auto-detects Android Studio's JBR and `~/Librar
 
 # Assemble both debug APKs (:app and :app-wear)
 ./scripts/run-showcase.sh build
-
-# Launch on specific Android device families (emulator is an alias for phone)
-./scripts/run-showcase.sh phone
-./scripts/run-showcase.sh tablet --route /device-native
-./scripts/run-showcase.sh fold --route /layout
-./scripts/run-showcase.sh tv --route /animations
-./scripts/run-showcase.sh watch --route /counter
-./scripts/run-showcase.sh xr --route /device-native
-./scripts/run-showcase.sh emulator --route /vss
 ```
 
 Or invoke Gradle directly:

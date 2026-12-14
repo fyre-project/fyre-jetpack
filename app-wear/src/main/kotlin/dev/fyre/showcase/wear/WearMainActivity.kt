@@ -12,7 +12,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.ViewModelProvider
 import dev.fyre.showcase.ShowcaseRoute
+import dev.fyre.showcase.ShowcaseViewModel
 import dev.fyre.showcase.WearShowcaseRootView
 
 /**
@@ -28,6 +30,11 @@ class WearMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedRoute = ShowcaseRoute.fromRouteArg(intent?.getStringExtra(EXTRA_ROUTE))
+        val viewModel = ViewModelProvider(
+            this,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(application),
+        )[ShowcaseViewModel::class.java]
+        val retainedController = viewModel.controller(initialRoute = requestedRoute ?: ShowcaseRoute.COUNTER)
 
         setContent {
             Surface(
@@ -37,7 +44,9 @@ class WearMainActivity : ComponentActivity() {
                 WearShowcaseRootView(
                     initialRoute = requestedRoute,
                     routeRequestVersion = routeRequestVersion,
+                    controller = retainedController,
                     modifier = Modifier.fillMaxSize(),
+                    manageLifecycle = false,
                 )
             }
         }

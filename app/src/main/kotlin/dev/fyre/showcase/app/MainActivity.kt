@@ -21,8 +21,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.ViewModelProvider
 import dev.fyre.showcase.ShowcaseRootView
 import dev.fyre.showcase.ShowcaseRoute
+import dev.fyre.showcase.ShowcaseViewModel
 
 /**
  * Main Material 3 edge-to-edge Activity hosting the 16-screen Fyre Jetpack Showcase.
@@ -40,6 +42,11 @@ class MainActivity : ComponentActivity() {
         ShowcaseRoute.fromRouteArg(intent?.getStringExtra(EXTRA_ROUTE))?.let {
             requestedRoute = it
         }
+        val viewModel = ViewModelProvider(
+            this,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(application),
+        )[ShowcaseViewModel::class.java]
+        val retainedController = viewModel.controller(initialRoute = requestedRoute)
 
         setContent {
             FyreShowcaseTheme {
@@ -50,6 +57,8 @@ class MainActivity : ComponentActivity() {
                     ShowcaseRootView(
                         initialRoute = requestedRoute,
                         routeRequestVersion = routeRequestVersion,
+                        controller = retainedController,
+                        manageLifecycle = false,
                     )
                 }
             }

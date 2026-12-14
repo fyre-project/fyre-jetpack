@@ -45,7 +45,7 @@ object VSSFixtures {
                 }
             }
 
-            @media (target: wearos) {
+            @media (target: wear-os) {
                 :root {
                     --card-pad: 10;
                     --card-radius: 14;
@@ -53,7 +53,7 @@ object VSSFixtures {
                 }
             }
 
-            @media (target: androidtv) {
+            @media (target: android-tv) {
                 :root {
                     --card-pad: 28;
                     --card-radius: 24;

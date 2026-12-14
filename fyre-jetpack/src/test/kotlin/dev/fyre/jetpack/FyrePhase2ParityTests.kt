@@ -136,12 +136,13 @@ class FyrePhase2ParityTests {
 
         // Share
         val sharedPayloads = mutableListOf<Triple<String?, String?, String?>>()
-        val share = AndroidShareCapability { text, url, title ->
-            sharedPayloads.add(Triple(text, url, title))
+        val share = AndroidShareCapability { title, text, url ->
+            sharedPayloads.add(Triple(title, text, url))
             true
         }
         assertFalse(share.share(null, null, null))
-        assertTrue(share.share("Hello", "https://fyre.dev", "Fyre"))
+        assertFalse(share.share(title = "Unsafe", text = null, url = "file:///etc/passwd"))
+        assertTrue(share.share(title = "Fyre", text = "Hello", url = "https://fyre.dev"))
         assertEquals(1, sharedPayloads.size)
 
         // Haptics
@@ -445,12 +446,14 @@ class FyrePhase2ParityTests {
         assertEquals(1, session.store.treePaintOrder[2L])
         assertEquals(2, session.store.treePaintOrder[3L])
 
-        // Sequence gap emits FYRE-BRIDGE-001 and invokes onSequenceGap
+        // Sequence gap is REJECTED without mutation, emits FYRE-BRIDGE-001, and invokes onSequenceGap
         val resyncCalls = AtomicInteger(0)
         session.store.onSequenceGap = { _, _ -> resyncCalls.incrementAndGet() }
-        val (_, gapDiags) = FyreDiagnostics.withDiagnosticsCapture {
+        val (gapAccepted, gapDiags) = FyreDiagnostics.withDiagnosticsCapture {
             session.store.apply(RenderCommit(tabID = session.tabID, sequence = 5L, ops = emptyList()))
         }
+        assertFalse(gapAccepted)
+        assertEquals(1L, session.store.lastSequence)
         assertTrue(gapDiags.any { it.code == FyreDiagnosticCode.BRIDGE_ERROR })
         assertEquals(1, resyncCalls.get())
 
@@ -607,18 +610,27 @@ class FyrePhase2ParityTests {
     }
 
     @Test
-    fun bindingsKeyImeJsonValidationAndEventDropDiagnostics() = runBlocking {
+    fun unidirectionalEditControlKeyImeJsonValidationAndEventDropDiagnostics() = runBlocking {
         val host = ProgrammaticMockHost()
         val engine = FyreEngine(host = host, mainDispatcher = Dispatchers.Unconfined)
         engine.start()
         val session = engine.openTab()
-        val node = FyreNode(id = 20L, kind = FyreNodeKind.ELEMENT, tagName = "TextField")
+        val node = FyreNode(
+            id = 20L,
+            kind = FyreNodeKind.ELEMENT,
+            tagName = "TextField",
+            initialAttributes = mapOf("value" to "initial"),
+        )
 
-        // $binding mutation updates local node attribute & dispatches AttributeMutation
-        session.applyLocalBindingMutation(node, "\$query", "jetpack")
-        assertEquals("jetpack", node.attributeValue("query"))
+        // Unidirectional EditControl increments editRevision and NEVER mutates DOM attributes locally
+        session.editControl(node, FyreControlState.Text("jetpack", selectionStart = 7, selectionEnd = 7))
+        assertEquals("initial", node.attributeValue("value"))
         val allEvents = host.recordedInputs.map { it.event }
-        assertTrue(allEvents.filterIsInstance<FyreInputEvent.AttributeMutation>().any { it.name == "query" && it.value == "jetpack" })
+        assertTrue(
+            allEvents.filterIsInstance<FyreInputEvent.EditControl>().any {
+                it.nodeID == 20L && it.editRevision == 1UL && (it.state as? FyreControlState.Text)?.value == "jetpack"
+            },
+        )
 
         // Key + IME dispatch
         session.dispatchKey(node, key = "Enter", code = "Enter", isDown = true, modifiers = FyreKeyModifiers.NONE)

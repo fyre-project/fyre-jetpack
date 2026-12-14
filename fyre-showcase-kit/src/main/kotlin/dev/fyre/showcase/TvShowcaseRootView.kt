@@ -124,6 +124,7 @@ fun TvShowcaseRootView(
         remember(appCtx) { ShowcaseController(initialRoute = initialRoute, appContext = appCtx) }
     },
     modifier: Modifier = Modifier,
+    manageLifecycle: Boolean = true,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -152,9 +153,11 @@ fun TvShowcaseRootView(
         }
     }
 
-    DisposableEffect(controller) {
+    DisposableEffect(controller, manageLifecycle) {
         onDispose {
-            controller.shutdownAsync()
+            if (manageLifecycle) {
+                controller.shutdownAsync()
+            }
         }
     }
 

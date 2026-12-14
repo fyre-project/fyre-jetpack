@@ -656,7 +656,6 @@ class ShowcaseController(
             is FyreInputEvent.Activate -> findByNodeID(root, event.nodeID)
             is FyreInputEvent.EditControl -> findByNodeID(root, event.nodeID)
             is FyreInputEvent.CustomEvent -> findByNodeID(root, event.nodeID)
-            is FyreInputEvent.AttributeMutation -> findByNodeID(root, event.nodeID)
             else -> null
         } ?: return
         val explicitID = targetNode.attributes["id"] ?: return
@@ -665,7 +664,6 @@ class ShowcaseController(
             is FyreInputEvent.Activate -> handleActivate(tabID, root, explicitID)
             is FyreInputEvent.EditControl -> handleEditControl(tabID, root, explicitID, event.state)
             is FyreInputEvent.CustomEvent -> handleCustomEvent(tabID, root, targetNode, explicitID, event.name)
-            is FyreInputEvent.AttributeMutation -> handleCustomEvent(tabID, root, targetNode, explicitID, event.eventName)
             else -> Unit
         }
     }

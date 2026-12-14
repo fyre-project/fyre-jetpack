@@ -35,6 +35,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -92,6 +94,7 @@ enum class FyreModifierTarget {
 }
 
 /** Image-specific overrides resolved from VSS / inline `Image` modifiers (VSS §11). */
+@Immutable
 data class FyreImageStyleOverrides(
     val contentScale: ContentScale? = null,
     val resizable: Boolean = false,
@@ -103,6 +106,7 @@ data class FyreImageStyleOverrides(
 }
 
 /** Shape-specific overrides resolved from VSS / inline `Shape` modifiers (VSS §11). */
+@Immutable
 data class FyreShapeStyleOverrides(
     val fillColor: Color? = null,
     val strokeColor: Color? = null,
@@ -114,10 +118,10 @@ data class FyreShapeStyleOverrides(
 }
 
 /** Declarative event-dispatching modifier metadata wired by `NodeView`. */
+@Immutable
 data class FyreEventModifierConfig(
     val tapGestureCount: Int? = null,
     val tapGestureEventName: String = "tap",
-    val tapGestureBindingName: String? = null,
     val hasLongPressGesture: Boolean = false,
     val longPressEventName: String = "longPress",
     val appearEventName: String? = null,
@@ -128,8 +132,7 @@ data class FyreEventModifierConfig(
     val taskId: String? = null,
     val transitionKind: String? = null,
     val transitionDurationMillis: Int = 250,
-    val boundVisibilityAttribute: String? = null,
-    val boundVisibilityValue: Boolean? = null,
+    val visibilityValue: Boolean? = null,
 ) {
     val hasAny: Boolean
         get() = tapGestureCount != null ||
@@ -147,6 +150,7 @@ data class FyreEventModifierConfig(
 }
 
 /** Typography overrides resolved from VSS / inline style statements (`fontSize`, `fontWeight`, `color`, etc.). */
+@Immutable
 data class FyreTextStyleOverrides(
     val fontSize: TextUnit? = null,
     val fontWeight: FontWeight? = null,
@@ -184,6 +188,7 @@ data class FyreTextStyleOverrides(
  * Combined resolved style output produced by evaluating Jetpack Compose `Modifier` calls AND
  * declarative element-property style statements (VSS 1.0 §15.3 / §11) on a node.
  */
+@Stable
 data class FyreResolvedStyle(
     val modifier: Modifier = Modifier,
     val textStyle: FyreTextStyleOverrides = FyreTextStyleOverrides.EMPTY,
@@ -214,7 +219,6 @@ data class FyreModifierApplyContext(
     val columnScope: ColumnScope? = null,
     val boxScope: BoxScope? = null,
     val onActivate: (() -> Unit)? = null,
-    val onBindingMutation: ((attributeName: String, value: String?) -> Unit)? = null,
 )
 
 /** Mutable accumulator used by [FyreModifierHandler] implementations to build [FyreResolvedStyle]. */
@@ -365,11 +369,14 @@ object ComposeModifiers {
             if (call.arguments.size == 2 || findArg(call.arguments, "width") != null) {
                 val w = findArg(call.arguments, "width", 0)?.let { resolveDp(it, ctx.node) }
                 val h = findArg(call.arguments, "height", 1)?.let { resolveDp(it, ctx.node) }
-                if (w == null || h == null) return@handler reportInvalidArgs(call, "invalid width/height", ctx)
+                if (w == null || h == null || w < 0.dp || h < 0.dp) {
+                    return@handler reportInvalidArgs(call, "invalid width/height dp values", ctx)
+                }
                 b.modifier = b.modifier.requiredSize(w, h)
             } else {
                 val d = findArg(call.arguments, "size", 0)?.let { resolveDp(it, ctx.node) }
                     ?: return@handler reportInvalidArgs(call, "expected dp size", ctx)
+                if (d < 0.dp) return@handler reportInvalidArgs(call, "requiredSize must be >= 0.dp", ctx)
                 b.modifier = b.modifier.requiredSize(d)
             }
             true
@@ -377,12 +384,14 @@ object ComposeModifiers {
         "requiredWidth" to handler { call, b, ctx ->
             val w = findArg(call.arguments, "width", 0)?.let { resolveDp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected dp width", ctx)
+            if (w < 0.dp) return@handler reportInvalidArgs(call, "requiredWidth must be >= 0.dp", ctx)
             b.modifier = b.modifier.requiredWidth(w)
             true
         },
         "requiredHeight" to handler { call, b, ctx ->
             val h = findArg(call.arguments, "height", 0)?.let { resolveDp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected dp height", ctx)
+            if (h < 0.dp) return@handler reportInvalidArgs(call, "requiredHeight must be >= 0.dp", ctx)
             b.modifier = b.modifier.requiredHeight(h)
             true
         },
@@ -391,24 +400,40 @@ object ComposeModifiers {
             val minH = findArg(call.arguments, "minHeight")?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
             val maxW = findArg(call.arguments, "maxWidth")?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
             val maxH = findArg(call.arguments, "maxHeight")?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
+            if ((minW != Dp.Unspecified && minW < 0.dp) ||
+                (minH != Dp.Unspecified && minH < 0.dp) ||
+                (maxW != Dp.Unspecified && maxW < 0.dp) ||
+                (maxH != Dp.Unspecified && maxH < 0.dp)
+            ) {
+                return@handler reportInvalidArgs(call, "sizeIn bounds must be >= 0.dp", ctx)
+            }
             b.modifier = b.modifier.sizeIn(minWidth = minW, minHeight = minH, maxWidth = maxW, maxHeight = maxH)
             true
         },
         "widthIn" to handler { call, b, ctx ->
             val minW = findArg(call.arguments, "min", 0)?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
             val maxW = findArg(call.arguments, "max", 1)?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
+            if ((minW != Dp.Unspecified && minW < 0.dp) || (maxW != Dp.Unspecified && maxW < 0.dp)) {
+                return@handler reportInvalidArgs(call, "widthIn bounds must be >= 0.dp", ctx)
+            }
             b.modifier = b.modifier.widthIn(min = minW, max = maxW)
             true
         },
         "heightIn" to handler { call, b, ctx ->
             val minH = findArg(call.arguments, "min", 0)?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
             val maxH = findArg(call.arguments, "max", 1)?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
+            if ((minH != Dp.Unspecified && minH < 0.dp) || (maxH != Dp.Unspecified && maxH < 0.dp)) {
+                return@handler reportInvalidArgs(call, "heightIn bounds must be >= 0.dp", ctx)
+            }
             b.modifier = b.modifier.heightIn(min = minH, max = maxH)
             true
         },
         "defaultMinSize" to handler { call, b, ctx ->
             val minW = findArg(call.arguments, "minWidth", 0)?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
             val minH = findArg(call.arguments, "minHeight", 1)?.let { resolveDp(it, ctx.node) } ?: Dp.Unspecified
+            if ((minW != Dp.Unspecified && minW < 0.dp) || (minH != Dp.Unspecified && minH < 0.dp)) {
+                return@handler reportInvalidArgs(call, "defaultMinSize bounds must be >= 0.dp", ctx)
+            }
             b.modifier = b.modifier.defaultMinSize(minWidth = minW, minHeight = minH)
             true
         },
@@ -509,7 +534,10 @@ object ComposeModifiers {
             val horiz = findArg(call.arguments, "horizontal")?.let { resolveDp(it, ctx.node) }
             val vert = findArg(call.arguments, "vertical")?.let { resolveDp(it, ctx.node) }
             if (horiz != null || vert != null) {
-                b.modifier = b.modifier.padding(horizontal = horiz ?: 0.dp, vertical = vert ?: 0.dp)
+                val h = horiz ?: 0.dp
+                val v = vert ?: 0.dp
+                if (h < 0.dp || v < 0.dp) return@handler reportInvalidArgs(call, "padding must be >= 0.dp", ctx)
+                b.modifier = b.modifier.padding(horizontal = h, vertical = v)
                 return@handler true
             }
             val start = findArg(call.arguments, "start")?.let { resolveDp(it, ctx.node) }
@@ -517,12 +545,14 @@ object ComposeModifiers {
             val end = findArg(call.arguments, "end")?.let { resolveDp(it, ctx.node) }
             val bottom = findArg(call.arguments, "bottom")?.let { resolveDp(it, ctx.node) }
             if (start != null || top != null || end != null || bottom != null) {
-                b.modifier = b.modifier.padding(
-                    start = start ?: 0.dp,
-                    top = top ?: 0.dp,
-                    end = end ?: 0.dp,
-                    bottom = bottom ?: 0.dp,
-                )
+                val s = start ?: 0.dp
+                val t = top ?: 0.dp
+                val e = end ?: 0.dp
+                val bt = bottom ?: 0.dp
+                if (s < 0.dp || t < 0.dp || e < 0.dp || bt < 0.dp) {
+                    return@handler reportInvalidArgs(call, "padding must be >= 0.dp", ctx)
+                }
+                b.modifier = b.modifier.padding(start = s, top = t, end = e, bottom = bt)
                 return@handler true
             }
             when (call.arguments.size) {
@@ -536,7 +566,9 @@ object ComposeModifiers {
                 2 -> {
                     val h = resolveDp(call.arguments[0].value, ctx.node)
                     val v = resolveDp(call.arguments[1].value, ctx.node)
-                    if (h == null || v == null) return@handler reportInvalidArgs(call, "invalid padding dp pair", ctx)
+                    if (h == null || v == null || h < 0.dp || v < 0.dp) {
+                        return@handler reportInvalidArgs(call, "invalid padding dp pair (must be >= 0.dp)", ctx)
+                    }
                     b.modifier = b.modifier.padding(horizontal = h, vertical = v)
                 }
 
@@ -545,8 +577,8 @@ object ComposeModifiers {
                     val t = resolveDp(call.arguments[1].value, ctx.node)
                     val e = resolveDp(call.arguments[2].value, ctx.node)
                     val bt = resolveDp(call.arguments[3].value, ctx.node)
-                    if (s == null || t == null || e == null || bt == null) {
-                        return@handler reportInvalidArgs(call, "invalid 4-edge padding", ctx)
+                    if (s == null || t == null || e == null || bt == null || s < 0.dp || t < 0.dp || e < 0.dp || bt < 0.dp) {
+                        return@handler reportInvalidArgs(call, "invalid 4-edge padding (must be >= 0.dp)", ctx)
                     }
                     b.modifier = b.modifier.padding(start = s, top = t, end = e, bottom = bt)
                 }
@@ -560,6 +592,9 @@ object ComposeModifiers {
             val top = findArg(call.arguments, "top", 1)?.let { resolveDp(it, ctx.node) } ?: 0.dp
             val right = findArg(call.arguments, "right", 2)?.let { resolveDp(it, ctx.node) } ?: 0.dp
             val bottom = findArg(call.arguments, "bottom", 3)?.let { resolveDp(it, ctx.node) } ?: 0.dp
+            if (left < 0.dp || top < 0.dp || right < 0.dp || bottom < 0.dp) {
+                return@handler reportInvalidArgs(call, "absolutePadding must be >= 0.dp", ctx)
+            }
             b.modifier = b.modifier.absolutePadding(left = left, top = top, right = right, bottom = bottom)
             true
         },
@@ -608,6 +643,7 @@ object ComposeModifiers {
         "border" to handler { call, b, ctx ->
             val width = findArg(call.arguments, "width", 0)?.let { resolveDp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected border width dp", ctx)
+            if (width < 0.dp) return@handler reportInvalidArgs(call, "border width must be >= 0.dp", ctx)
             val colorOrBrushArg = findArg(call.arguments, "color", 1)
                 ?: findArg(call.arguments, "brush", 1)
                 ?: return@handler reportInvalidArgs(call, "expected border color or brush", ctx)
@@ -636,6 +672,7 @@ object ComposeModifiers {
         "shadow" to handler { call, b, ctx ->
             val elevation = findArg(call.arguments, "elevation", 0)?.let { resolveDp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected elevation dp", ctx)
+            if (elevation < 0.dp) return@handler reportInvalidArgs(call, "shadow elevation must be >= 0.dp", ctx)
             val shapeArg = findArg(call.arguments, "shape", 1)?.let { resolveShape(it, ctx.node) }
                 ?: RectangleShape
             val clip = findArg(call.arguments, "clip", 2)?.let { resolveBoolean(it, ctx.node) } ?: (elevation > 0.dp)
@@ -915,6 +952,7 @@ object ComposeModifiers {
             val color = colorArg?.let { resolveColor(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected Color for Shape.stroke", ctx)
             val width = widthArg?.let { resolveDp(it, ctx.node) } ?: 1.dp
+            if (width < 0.dp) return@handler reportInvalidArgs(call, "stroke width must be >= 0.dp", ctx)
             b.shapeStyle = b.shapeStyle.copy(strokeColor = color, strokeWidth = width)
             true
         },
@@ -924,25 +962,22 @@ object ComposeModifiers {
             val color = colorArg?.let { resolveColor(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected Color for Shape.strokeBorder", ctx)
             val width = widthArg?.let { resolveDp(it, ctx.node) } ?: 1.dp
+            if (width < 0.dp) return@handler reportInvalidArgs(call, "strokeBorder width must be >= 0.dp", ctx)
             b.shapeStyle = b.shapeStyle.copy(strokeColor = color, strokeWidth = width)
             true
         },
 
         // ============================================================
-        // EVENT-DISPATCHING, TRANSITION & BINDING MODIFIERS (9)
+        // EVENT-DISPATCHING & TRANSITION MODIFIERS (9)
         // ============================================================
         "onTapGesture" to handler { call, b, ctx ->
             val count = findArg(call.arguments, "count", 0)?.let { resolveInt(it, ctx.node) } ?: 1
             if (count <= 0) return@handler reportInvalidArgs(call, "tap count must be >= 1", ctx)
             val eventName = findArg(call.arguments, "event")?.let { resolveString(it, ctx.node) }
                 ?: if (count >= 2) "doubleTap" else "tap"
-            val bindingArg = findArg(call.arguments, "toggle") ?: call.arguments.firstOrNull {
-                it.value is ModifierExpr.BindingRef
-            }?.value
             b.eventConfig = b.eventConfig.copy(
                 tapGestureCount = count,
                 tapGestureEventName = eventName,
-                tapGestureBindingName = ModifierValueResolvers.extractBindingName(bindingArg),
             )
             true
         },
@@ -999,12 +1034,10 @@ object ComposeModifiers {
         },
         "isPresented" to handler { call, b, ctx ->
             val arg = findArg(call.arguments, "value", 0)
-                ?: return@handler reportInvalidArgs(call, "expected boolean or \$binding for isPresented", ctx)
-            val bindingName = ModifierValueResolvers.extractBindingName(arg)
+                ?: return@handler reportInvalidArgs(call, "expected boolean or attr(...) for isPresented", ctx)
             val resolvedBool = resolveBoolean(arg, ctx.node) ?: false
             b.eventConfig = b.eventConfig.copy(
-                boundVisibilityAttribute = bindingName,
-                boundVisibilityValue = resolvedBool,
+                visibilityValue = resolvedBool,
             )
             true
         },
@@ -1027,12 +1060,14 @@ object ComposeModifiers {
         "tonalElevation" to handler { call, b, ctx ->
             val dp = findArg(call.arguments, "elevation", 0)?.let { resolveDp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected dp tonalElevation", ctx)
+            if (dp < 0.dp) return@handler reportInvalidArgs(call, "tonalElevation must be >= 0.dp", ctx)
             b.tonalElevation = dp
             true
         },
         "shadowElevation" to handler { call, b, ctx ->
             val dp = findArg(call.arguments, "elevation", 0)?.let { resolveDp(it, ctx.node) }
                 ?: return@handler reportInvalidArgs(call, "expected dp shadowElevation", ctx)
+            if (dp < 0.dp) return@handler reportInvalidArgs(call, "shadowElevation must be >= 0.dp", ctx)
             b.shadowElevation = dp
             true
         },

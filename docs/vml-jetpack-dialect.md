@@ -36,7 +36,7 @@ Fyre Jetpack implements **VML 2.0** normalized under the **`jetpack`** dialect:
 Accept: text/jetpack+vml; target=android; os=15.0; input=touch; spatial=none; orientation=portrait; h-size=compact; v-size=regular; scale=3; gamut=p3; color-scheme=light; ...
 ```
 
-Supported `target` values: `android`, `tablet`, `foldable`, `wearos`, `androidtv`, `xr`.
+Supported `target` values: `android`, `tablet`, `foldable`, `wear-os`, `android-tv`, `android-xr`.
 
 ## Built-In Element Catalog (`FyreElementRegistry.standard()`)
 

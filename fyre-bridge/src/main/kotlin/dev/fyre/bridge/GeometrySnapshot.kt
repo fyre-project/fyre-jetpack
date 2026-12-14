@@ -1,6 +1,7 @@
 package dev.fyre.bridge
 
 import java.io.Closeable
+import java.lang.ref.Reference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -52,8 +53,9 @@ data class FyreScrollMetrics(
  * Thread-safe layout geometry snapshot backed by the native Zig `crane-mock` geometry engine.
  *
  * Shared between Jetpack Compose (`onGloballyPositioned`) and the engine layout backchannel
- * without hopping onto the main thread. Implements [Closeable] for deterministic teardown and
- * registers a phantom-reference cleaner fallback so native memory is always reclaimed.
+ * without hopping onto the main thread. Every native pointer access is guarded by
+ * [lifecycleLock] (read lock for queries/updates, write lock for `close()` and cleaner teardown)
+ * and paired with [Reference.reachabilityFence] to eliminate GC-cleaner use-after-free races.
  */
 class GeometrySnapshot : Closeable {
     private val lifecycleLock = ReentrantReadWriteLock()
@@ -62,16 +64,24 @@ class GeometrySnapshot : Closeable {
             check(h != 0L) { "Failed to create native crane-mock GeometrySnapshot" }
         },
     )
-    private val cleanable = NativeResourceCleaner.register(this, destroyAction(handleHolder))
+    private val cleanable = NativeResourceCleaner.register(this, destroyAction(lifecycleLock, handleHolder))
 
     // Lightweight metadata not exposed in the 32-byte native rect query, plus text set before first layout.
     private val zOrders = ConcurrentHashMap<FyreNodeID, Int>()
     private val pendingRenderedTexts = ConcurrentHashMap<FyreNodeID, String>()
 
-    val trackedNodeCount: Int
-        get() = lifecycleLock.read {
+    private inline fun <T> withNativeHandle(default: T, block: (Long) -> T): T = try {
+        lifecycleLock.read {
             val h = handleHolder.get()
-            if (h == 0L) 0 else NativeCraneMock.nativeGeometryTrackedCount(h).toInt()
+            if (h == 0L) default else block(h)
+        }
+    } finally {
+        Reference.reachabilityFence(this)
+    }
+
+    val trackedNodeCount: Int
+        get() = withNativeHandle(0) { h ->
+            NativeCraneMock.nativeGeometryTrackedCount(h).toInt()
         }
 
     fun updateLayoutBox(
@@ -85,9 +95,7 @@ class GeometrySnapshot : Closeable {
         }
         val clampedW = maxOf(0.0, frame.width)
         val clampedH = maxOf(0.0, frame.height)
-        lifecycleLock.read {
-            val h = handleHolder.get()
-            if (h == 0L) return
+        withNativeHandle(Unit) { h ->
             val existingText = pendingRenderedTexts.remove(nodeID)
                 ?: NativeCraneMock.nativeGeometryGetRenderedText(h, nodeID)
             zOrders[nodeID] = zOrder
@@ -112,11 +120,9 @@ class GeometrySnapshot : Closeable {
         }
     }
 
-    fun layoutBox(nodeID: FyreNodeID): FyreLayoutBox? = lifecycleLock.read {
-        val h = handleHolder.get()
-        if (h == 0L) return null
-        val bytes = NativeCraneMock.nativeGeometryGetLayoutBox(h, nodeID) ?: return null
-        if (bytes.size < 32) return null
+    fun layoutBox(nodeID: FyreNodeID): FyreLayoutBox? = withNativeHandle(null) { h ->
+        val bytes = NativeCraneMock.nativeGeometryGetLayoutBox(h, nodeID) ?: return@withNativeHandle null
+        if (bytes.size < 32) return@withNativeHandle null
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val rect = FyreRect(
             x = bb.double,
@@ -148,9 +154,7 @@ class GeometrySnapshot : Closeable {
         ) {
             return
         }
-        lifecycleLock.read {
-            val h = handleHolder.get()
-            if (h == 0L) return
+        withNativeHandle(Unit) { h ->
             NativeCraneMock.nativeGeometryUpdateScroll(
                 handle = h,
                 nodeId = nodeID,
@@ -164,11 +168,9 @@ class GeometrySnapshot : Closeable {
         }
     }
 
-    fun scrollMetrics(nodeID: FyreNodeID): FyreScrollMetrics? = lifecycleLock.read {
-        val h = handleHolder.get()
-        if (h == 0L) return null
-        val bytes = NativeCraneMock.nativeGeometryGetScroll(h, nodeID) ?: return null
-        if (bytes.size < 48) return null
+    fun scrollMetrics(nodeID: FyreNodeID): FyreScrollMetrics? = withNativeHandle(null) { h ->
+        val bytes = NativeCraneMock.nativeGeometryGetScroll(h, nodeID) ?: return@withNativeHandle null
+        if (bytes.size < 48) return@withNativeHandle null
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         FyreScrollMetrics(
             scrollX = bb.double,
@@ -181,9 +183,7 @@ class GeometrySnapshot : Closeable {
     }
 
     fun updateRenderedText(nodeID: FyreNodeID, text: String?) {
-        lifecycleLock.read {
-            val h = handleHolder.get()
-            if (h == 0L) return
+        withNativeHandle(Unit) { h ->
             val existingRectBytes = NativeCraneMock.nativeGeometryGetLayoutBox(h, nodeID)
             if (existingRectBytes != null && existingRectBytes.size >= 32) {
                 pendingRenderedTexts.remove(nodeID)
@@ -220,9 +220,7 @@ class GeometrySnapshot : Closeable {
         }
     }
 
-    fun renderedText(nodeID: FyreNodeID): String? = lifecycleLock.read {
-        val h = handleHolder.get()
-        if (h == 0L) return null
+    fun renderedText(nodeID: FyreNodeID): String? = withNativeHandle(null) { h ->
         NativeCraneMock.nativeGeometryGetRenderedText(h, nodeID) ?: pendingRenderedTexts[nodeID]
     }
 
@@ -236,9 +234,7 @@ class GeometrySnapshot : Closeable {
         } else {
             60.0
         }
-        lifecycleLock.read {
-            val h = handleHolder.get()
-            if (h == 0L) return
+        withNativeHandle(Unit) { h ->
             NativeCraneMock.nativeGeometryUpdateViewport(
                 h,
                 sanitizedWidth,
@@ -249,12 +245,10 @@ class GeometrySnapshot : Closeable {
         }
     }
 
-    fun viewport(): FyreViewportMetrics = lifecycleLock.read {
-        val h = handleHolder.get()
-        if (h == 0L) return FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)
+    fun viewport(): FyreViewportMetrics = withNativeHandle(FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)) { h ->
         val bytes = NativeCraneMock.nativeGeometryGetViewport(h)
-            ?: return FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)
-        if (bytes.size < 32) return FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)
+            ?: return@withNativeHandle FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)
+        if (bytes.size < 32) return@withNativeHandle FyreViewportMetrics(0.0, 0.0, 1.0, 60.0)
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val w = bb.double
         val hgt = bb.double
@@ -269,9 +263,7 @@ class GeometrySnapshot : Closeable {
     }
 
     fun removeNode(nodeID: FyreNodeID) {
-        lifecycleLock.read {
-            val h = handleHolder.get()
-            if (h == 0L) return
+        withNativeHandle(Unit) { h ->
             zOrders.remove(nodeID)
             pendingRenderedTexts.remove(nodeID)
             NativeCraneMock.nativeGeometryRemoveNode(h, nodeID)
@@ -280,9 +272,7 @@ class GeometrySnapshot : Closeable {
 
     fun removeNodes(nodeIDs: Collection<FyreNodeID>) {
         if (nodeIDs.isEmpty()) return
-        lifecycleLock.read {
-            val h = handleHolder.get()
-            if (h == 0L) return
+        withNativeHandle(Unit) { h ->
             for (id in nodeIDs) {
                 zOrders.remove(id)
                 pendingRenderedTexts.remove(id)
@@ -292,9 +282,7 @@ class GeometrySnapshot : Closeable {
     }
 
     fun reset() {
-        lifecycleLock.read {
-            val h = handleHolder.get()
-            if (h == 0L) return
+        withNativeHandle(Unit) { h ->
             zOrders.clear()
             pendingRenderedTexts.clear()
             NativeCraneMock.nativeGeometryReset(h)
@@ -304,27 +292,34 @@ class GeometrySnapshot : Closeable {
     /** Returns the highest-zOrder rendered node whose layout box contains ([x], [y]). */
     fun hitTest(x: Double, y: Double): FyreNodeID? {
         if (!x.isFinite() || !y.isFinite()) return null
-        return lifecycleLock.read {
-            val h = handleHolder.get()
-            if (h == 0L) return null
+        return withNativeHandle(null) { h ->
             val hit = NativeCraneMock.nativeGeometryHitTest(h, x, y)
             if (hit == 0L) null else hit
         }
     }
 
     override fun close() {
-        lifecycleLock.write {
-            zOrders.clear()
-            pendingRenderedTexts.clear()
-            cleanable.clean()
+        try {
+            lifecycleLock.write {
+                zOrders.clear()
+                pendingRenderedTexts.clear()
+                cleanable.clean()
+            }
+        } finally {
+            Reference.reachabilityFence(this)
         }
     }
 
     companion object {
-        private fun destroyAction(holder: AtomicLong): () -> Unit = {
-            val h = holder.getAndSet(0L)
-            if (h != 0L) {
-                NativeCraneMock.nativeGeometryDestroy(h)
+        private fun destroyAction(
+            rwLock: ReentrantReadWriteLock,
+            holder: AtomicLong,
+        ): () -> Unit = {
+            rwLock.write {
+                val h = holder.getAndSet(0L)
+                if (h != 0L) {
+                    NativeCraneMock.nativeGeometryDestroy(h)
+                }
             }
         }
     }

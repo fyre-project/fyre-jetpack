@@ -134,6 +134,11 @@ interface FyreHostDelegate {
 
     fun hostDidChangeConnectionState(tabID: FyreTabID, state: FyreConnectionState) {}
     fun hostDidDeclareFontFace(payload: FyreFontFacePayload) {}
+    fun hostDidExtractLifecycleTemplates(
+        tabID: FyreTabID,
+        originURL: String?,
+        templates: List<FyreEnvelopeLifecycleTemplate>,
+    ) {}
 }
 
 /** Primary engine host abstraction bridging native Compose sessions to either Crane or a mock host. */

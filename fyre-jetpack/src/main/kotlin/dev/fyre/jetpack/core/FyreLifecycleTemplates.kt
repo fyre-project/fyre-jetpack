@@ -235,7 +235,11 @@ class FyreLifecycleTemplateStore(
     val maxCachedOrigins: Int = DEFAULT_MAX_CACHED_ORIGINS,
 ) {
     private val lock = Any()
-    private val liveByOrigin = HashMap<String, MutableMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>>()
+    private val liveByOrigin = LinkedHashMap<String, MutableMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>>(
+        maxCachedOrigins.coerceAtLeast(4),
+        0.75f,
+        true,
+    )
     private val diskCacheLoaded = LinkedHashMap<String, MutableMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>>(
         maxCachedOrigins.coerceAtLeast(4),
         0.75f,
@@ -271,6 +275,7 @@ class FyreLifecycleTemplateStore(
             for ((kind, template) in extracted.lifecycleTemplates) {
                 liveMap[kind] = template.copy(tier = FyreLifecycleTemplateTier.LIVE_REMOTE)
             }
+            enforceLiveOriginMemoryCapLocked()
 
             if (cacheDirectory != null) {
                 val diskMap = loadDiskTemplatesLocked(origin)
@@ -301,6 +306,7 @@ class FyreLifecycleTemplateStore(
             for ((kind, template) in snapshot) {
                 liveMap[kind] = template.copy(tier = FyreLifecycleTemplateTier.LIVE_REMOTE)
             }
+            enforceLiveOriginMemoryCapLocked()
         }
 
         if (cacheDirectory == null) return
@@ -324,6 +330,34 @@ class FyreLifecycleTemplateStore(
                 persistDiskTemplatesLocked(origin, diskMap)
             }
         }
+    }
+
+    /**
+     * Ingests lifecycle templates extracted directly by the engine envelope parser
+     * (e.g., `crane-mock v0.3.0` `<head>` envelope extraction) into Tier 1 & Tier 2.
+     */
+    fun ingestEnvelopeTemplatesAsync(
+        templates: List<dev.fyre.bridge.FyreEnvelopeLifecycleTemplate>,
+        originURL: String?,
+        scope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) {
+        if (templates.isEmpty()) return
+        val map = LinkedHashMap<FyreLifecycleTemplateKind, FyreLifecycleTemplate>(templates.size)
+        for (tmpl in templates) {
+            map[tmpl.kind] = FyreLifecycleTemplate(
+                kind = tmpl.kind,
+                presentation = tmpl.presentation,
+                subtree = tmpl.root,
+                tier = FyreLifecycleTemplateTier.LIVE_REMOTE,
+            )
+        }
+        ingestHeadAsync(
+            extracted = FyreExtractedHead(lifecycleTemplates = map),
+            originURL = originURL,
+            scope = scope,
+            ioDispatcher = ioDispatcher,
+        )
     }
 
     /** Registers Tier 3 app-bundled lifecycle templates parsed from a VML document string. */
@@ -443,10 +477,22 @@ class FyreLifecycleTemplateStore(
         diskCacheLoaded[origin] = loaded
 
         val jsonFile = diskCacheJsonFile(origin)
-        if (jsonFile != null && jsonFile.isFile && jsonFile.length() > 0L && jsonFile.length() <= maxBytesPerOrigin) {
-            val rawJson = runCatching { jsonFile.readText(Charsets.UTF_8) }.getOrNull()
-            if (rawJson != null) {
-                val parsedEnvelope = parseJsonEnvelope(rawJson)
+        if (jsonFile != null && jsonFile.isFile) {
+            val fileLen = jsonFile.length()
+            if (fileLen <= 0L || fileLen > maxBytesPerOrigin) {
+                FyreDiagnostics.emit(
+                    severity = FyreDiagnosticSeverity.WARNING,
+                    category = FyreDiagnosticCategory.LIFECYCLE,
+                    code = FyreDiagnosticCode.LIFECYCLE_WARNING,
+                    message = "Discarding oversized/empty lifecycle disk cache for '$origin' ($fileLen bytes).",
+                )
+                try {
+                    jsonFile.delete()
+                } catch (_: Throwable) {
+                }
+            } else {
+                val rawJson = runCatching { jsonFile.readText(Charsets.UTF_8) }.getOrNull()
+                val parsedEnvelope = rawJson?.let(::parseJsonEnvelope)
                 if (parsedEnvelope != null) {
                     try {
                         jsonFile.setLastModified(System.currentTimeMillis())
@@ -455,6 +501,16 @@ class FyreLifecycleTemplateStore(
                     loaded.putAll(parsedEnvelope)
                     enforceOriginMemoryCapLocked()
                     return loaded
+                }
+                FyreDiagnostics.emit(
+                    severity = FyreDiagnosticSeverity.WARNING,
+                    category = FyreDiagnosticCategory.LIFECYCLE,
+                    code = FyreDiagnosticCode.LIFECYCLE_WARNING,
+                    message = "Discarding corrupt or incompatible lifecycle disk cache for '$origin'.",
+                )
+                try {
+                    jsonFile.delete()
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -510,6 +566,14 @@ class FyreLifecycleTemplateStore(
             enforceOriginMemoryCapLocked()
             pruneDiskOriginsLocked(dir)
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun enforceLiveOriginMemoryCapLocked() {
+        val cap = maxCachedOrigins.coerceAtLeast(1)
+        while (liveByOrigin.size > cap) {
+            val eldest = liveByOrigin.keys.firstOrNull() ?: break
+            liveByOrigin.remove(eldest)
         }
     }
 

@@ -3,6 +3,7 @@ package dev.fyre.bridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
+import java.lang.ref.Reference
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -63,6 +64,7 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
     private val lifecycleLock: ReentrantReadWriteLock
     private val handleRef: AtomicLong
     private val cleanable: NativeResourceCleaner.CleanableRef
+    private val eventCallback: NativeEventCallback
     private val capabilityHookCallback: NativeCapabilityHookCallback
     private val nativeFunctionHookCallback: NativeFunctionHookCallback
 
@@ -74,7 +76,7 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
 
     private val initialURLs = HashMap<FyreTabID, String>()
     private val geometrySnapshots = HashMap<FyreTabID, GeometrySnapshot>()
-    private val nextSequenceByTab = HashMap<FyreTabID, Long>()
+    private val nextSequenceByTab = HashMap<FyreTabID, ULong>()
     private val visibilityByTab = HashMap<FyreTabID, Boolean>()
     private val viewportByTab = HashMap<FyreTabID, FyreViewportMetrics>()
     private val cssEnvByTab = HashMap<FyreTabID, FyreCSSEnv>()
@@ -101,7 +103,7 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
 
     init {
         val shared = delegateState
-        val eventCallback = NativeEventCallback { kind, tabId, payload ->
+        eventCallback = NativeEventCallback { kind, tabId, payload ->
             val currentDelegate = shared.lock.withLock { shared.hostDelegate } ?: return@NativeEventCallback
             when (kind) {
                 NativeCraneMock.EVENT_RENDER_COMMIT ->
@@ -159,11 +161,14 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
         cleanable = NativeResourceCleaner.register(this, destroyAction(rwLock, ref))
     }
 
-    private inline fun <T> withNativeHandle(default: T, block: (Long) -> T): T =
+    private inline fun <T> withNativeHandle(default: T, block: (Long) -> T): T = try {
         lifecycleLock.read {
             val h = handleRef.get()
             if (h == 0L) default else block(h)
         }
+    } finally {
+        Reference.reachabilityFence(this)
+    }
 
     private fun querySummary(): CraneWireCodec.WireHostSummary? =
         withNativeHandle(null) { h ->
@@ -173,8 +178,12 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
         }
 
     override fun close() {
-        lifecycleLock.write {
-            cleanable.clean()
+        try {
+            lifecycleLock.write {
+                cleanable.clean()
+            }
+        } finally {
+            Reference.reachabilityFence(this)
         }
     }
 
@@ -215,6 +224,7 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
                 (delegateState.capabilityHook != null) to (delegateState.nativeFunctionHook != null)
             }
             NativeCraneMock.nativeHostStart(h)
+            NativeCraneMock.nativeHostSetDelegate(h, eventCallback)
             if (hasCap) {
                 NativeCraneMock.nativeHostSetCapabilityHook(h, capabilityHookCallback)
             }
@@ -261,23 +271,28 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
         }
 
     override suspend fun shutdown() {
-        lifecycleLock.write {
-            lock.withLock {
-                shutDownLocal = true
-                delegateState.shutDown = true
-                lifecycle.add(LifecycleEvent.HostShutdown)
-                initialURLs.clear()
-                geometrySnapshots.clear()
-                nextSequenceByTab.clear()
-                visibilityByTab.clear()
-                viewportByTab.clear()
-                cssEnvByTab.clear()
-                capabilities.clear()
+        try {
+            lifecycleLock.write {
+                lock.withLock {
+                    shutDownLocal = true
+                    delegateState.shutDown = true
+                    lifecycle.add(LifecycleEvent.HostShutdown)
+                    initialURLs.clear()
+                    geometrySnapshots.clear()
+                    nextSequenceByTab.clear()
+                    visibilityByTab.clear()
+                    viewportByTab.clear()
+                    cssEnvByTab.clear()
+                    capabilities.clear()
+                }
+                val h = handleRef.get()
+                if (h != 0L) {
+                    clearNativeCallbacks(h)
+                    NativeCraneMock.nativeHostShutdown(h)
+                }
             }
-            val h = handleRef.get()
-            if (h != 0L) {
-                NativeCraneMock.nativeHostShutdown(h)
-            }
+        } finally {
+            Reference.reachabilityFence(this)
         }
     }
 
@@ -289,7 +304,7 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
         lock.withLock {
             if (initialURL != null) initialURLs[tabID] = initialURL
             geometrySnapshots[tabID] = geometry
-            nextSequenceByTab[tabID] = 1L
+            nextSequenceByTab[tabID] = 1UL
         }
         return tabID
     }
@@ -717,10 +732,10 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
                     advanceNextSequenceLocked(tabID, sequence)
                     sequence
                 } else {
-                    val cur = nextSequenceByTab[tabID] ?: 1L
-                    val allocated = if (cur <= 0L) 1L else cur
-                    nextSequenceByTab[tabID] = if (allocated == Long.MAX_VALUE) 1L else allocated + 1L
-                    allocated
+                    val cur = nextSequenceByTab[tabID] ?: 1UL
+                    val allocated = if (cur == 0UL) 1UL else cur
+                    nextSequenceByTab[tabID] = if (allocated == ULong.MAX_VALUE) 1UL else allocated + 1UL
+                    allocated.toLong()
                 }
                 RenderCommit(tabID = tabID, sequence = seq, ops = ops, styleTable = styleTable)
             }
@@ -778,10 +793,11 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
     }
 
     private fun advanceNextSequenceLocked(tabID: FyreTabID, afterSequence: Long) {
-        if (afterSequence == Long.MAX_VALUE) {
-            nextSequenceByTab[tabID] = 1L
+        val after = afterSequence.toULong()
+        if (after == ULong.MAX_VALUE) {
+            nextSequenceByTab[tabID] = 1UL
         } else {
-            val next = afterSequence + 1L
+            val next = after + 1UL
             val existing = nextSequenceByTab[tabID]
             if (existing == null || next > existing) {
                 nextSequenceByTab[tabID] = next
@@ -790,6 +806,12 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
     }
 
     companion object {
+        private fun clearNativeCallbacks(nativeHandle: Long) {
+            NativeCraneMock.nativeHostSetDelegate(nativeHandle, null)
+            NativeCraneMock.nativeHostSetCapabilityHook(nativeHandle, null)
+            NativeCraneMock.nativeHostSetNativeFunctionHook(nativeHandle, null)
+        }
+
         private fun destroyAction(
             rwLock: ReentrantReadWriteLock,
             ref: AtomicLong,
@@ -797,6 +819,7 @@ class ProgrammaticMockHost : FyreEngineHost, Closeable {
             rwLock.write {
                 val nativeHandle = ref.getAndSet(0L)
                 if (nativeHandle != 0L) {
+                    clearNativeCallbacks(nativeHandle)
                     NativeCraneMock.nativeHostDestroy(nativeHandle)
                 }
             }

@@ -196,7 +196,7 @@ class VSSJetpackConformanceTests {
               }
             }
 
-            @media (target: wearos) {
+            @media (target: wear-os) {
               @layer utilities {
                 .card {
                   padding(4.dp);
@@ -371,7 +371,7 @@ class VSSJetpackConformanceTests {
         assertEquals(Color(0xFFF8FAFC), engine.modifierParser.parse(titleNode).textStyle.color)
         assertEquals(Color(0xFF38BDF8), engine.modifierParser.parse(ctaNode).containerColor)
 
-        // Switch target to Wear OS -> @media (target: wearos) overrides card padding in-place!
+        // Switch target to Wear OS -> @media (target: wear-os) overrides card padding in-place!
         runBlocking {
             host.setClientProfile(
                 FyreClientProfile(
@@ -383,7 +383,7 @@ class VSSJetpackConformanceTests {
         composeRule.waitForIdle()
 
         assertTrue(
-            "Expected @media (target: wearos) padding(4.dp) in ${cardNode.resolvedStyleStatements}",
+            "Expected @media (target: wear-os) padding(4.dp) in ${cardNode.resolvedStyleStatements}",
             "padding(4.dp)" in cardNode.resolvedStyleStatements.orEmpty(),
         )
         // Document stayed alive in-place throughout profile updates

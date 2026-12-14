@@ -117,6 +117,7 @@ fun ShowcaseRootView(
     modifier: Modifier = Modifier,
     targetPlatformOverride: FyreTargetPlatform? = null,
     startWatchInDetail: Boolean = false,
+    manageLifecycle: Boolean = true,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -160,9 +161,11 @@ fun ShowcaseRootView(
         }
     }
 
-    DisposableEffect(controller) {
+    DisposableEffect(controller, manageLifecycle) {
         onDispose {
-            controller.shutdownAsync()
+            if (manageLifecycle) {
+                controller.shutdownAsync()
+            }
         }
     }
 
@@ -323,6 +326,7 @@ fun XrShowcaseRootView(
         remember(appCtx) { ShowcaseController(initialRoute = initialRoute, appContext = appCtx) }
     },
     modifier: Modifier = Modifier,
+    manageLifecycle: Boolean = true,
 ) {
     LaunchedEffect(controller) {
         controller.start()
@@ -334,9 +338,11 @@ fun XrShowcaseRootView(
         }
     }
 
-    DisposableEffect(controller) {
+    DisposableEffect(controller, manageLifecycle) {
         onDispose {
-            controller.shutdownAsync()
+            if (manageLifecycle) {
+                controller.shutdownAsync()
+            }
         }
     }
 

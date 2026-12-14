@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -91,6 +92,7 @@ import dev.fyre.jetpack.core.ApplyResolvedTextStyle
 import dev.fyre.jetpack.core.FyreDiagnostics
 import dev.fyre.jetpack.core.FyreNode
 import dev.fyre.jetpack.core.FyreScrollCommand
+import dev.fyre.jetpack.core.FyreUrlContext
 import dev.fyre.jetpack.core.LocalFyreBoxScope
 import dev.fyre.jetpack.core.LocalFyreColumnScope
 import dev.fyre.jetpack.core.LocalFyreIsFrozenSnapshot
@@ -98,6 +100,7 @@ import dev.fyre.jetpack.core.LocalFyreReducedMotion
 import dev.fyre.jetpack.core.LocalFyreRowScope
 import dev.fyre.jetpack.core.LocalFyreSession
 import dev.fyre.jetpack.core.NodeView
+import dev.fyre.jetpack.core.SafeAttributes
 import dev.fyre.jetpack.modifiers.FyreResolvedStyle
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseAlignment
 import dev.fyre.jetpack.modifiers.ModifierValueResolvers.parseColorString
@@ -183,6 +186,10 @@ object LayoutViews {
             RenderScrollView(node = node, modifier = modifier)
         }
 
+        registry.registerElement("Link") { node, modifier, resolvedStyle ->
+            RenderLink(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
+        }
+
         registry.registerElement("NavigationLink") { node, modifier, resolvedStyle ->
             RenderNavigationLink(node = node, modifier = modifier, resolvedStyle = resolvedStyle)
         }
@@ -197,9 +204,9 @@ object LayoutViews {
 
         registry.registerElement("Spacer") { node, modifier, _ ->
             var spacerMod = modifier
-            parseDpString(node.attributeValue("size"))?.let { spacerMod = spacerMod.size(it) }
-            parseDpString(node.attributeValue("width"))?.let { spacerMod = spacerMod.width(it) }
-            parseDpString(node.attributeValue("height"))?.let { spacerMod = spacerMod.height(it) }
+            parseDpString(node.attributeValue("size"))?.takeIf { it >= 0.dp }?.let { spacerMod = spacerMod.size(it) }
+            parseDpString(node.attributeValue("width"))?.takeIf { it >= 0.dp }?.let { spacerMod = spacerMod.width(it) }
+            parseDpString(node.attributeValue("height"))?.takeIf { it >= 0.dp }?.let { spacerMod = spacerMod.height(it) }
             Spacer(modifier = spacerMod)
         }
 
@@ -765,22 +772,13 @@ object LayoutViews {
         registry.registerElement("PullToRefreshBox") { node, modifier, _ ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = extractBindingAttr(node, "isRefreshing", "refreshing")
-            val isRefreshing = resolveBoundBoolAttr(
-                node = node,
-                attrNames = arrayOf("isRefreshing", "refreshing"),
-                default = false,
-            )
+            val isRefreshing = readFirstBoolAttr(node, "isRefreshing", "refreshing", default = false)
 
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = {
                     if (!isFrozen) {
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, "true", eventName = "refresh")
-                        } else {
-                            session?.dispatchCustomEvent(node, "refresh")
-                        }
+                        session?.dispatchCustomEvent(node, "refresh")
                     }
                 },
                 modifier = modifier,
@@ -798,13 +796,8 @@ object LayoutViews {
         registry.registerElement("ModalBottomSheet") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = extractBindingAttr(node, "open", "visible", "isPresented")
-                ?: resolvedStyle.eventConfig.boundVisibilityAttribute
-            val isOpen = resolvedStyle.eventConfig.boundVisibilityValue ?: resolveBoundBoolAttr(
-                node = node,
-                attrNames = arrayOf("open", "visible", "isPresented"),
-                default = false,
-            )
+            val isOpen = resolvedStyle.eventConfig.visibilityValue
+                ?: readFirstBoolAttr(node, "open", "visible", "isPresented", default = false)
             if (!isOpen) return@registerElement
 
             val containerColor = resolvedStyle.containerColor
@@ -817,11 +810,7 @@ object LayoutViews {
             ModalBottomSheet(
                 onDismissRequest = {
                     if (!isFrozen) {
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, "false", eventName = "dismiss")
-                        } else {
-                            session?.dispatchCustomEvent(node, "dismiss")
-                        }
+                        session?.dispatchCustomEvent(node, "dismiss")
                     }
                 },
                 modifier = modifier,
@@ -841,13 +830,8 @@ object LayoutViews {
         registry.registerElement("FullScreenDialog") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = extractBindingAttr(node, "open", "visible", "isPresented")
-                ?: resolvedStyle.eventConfig.boundVisibilityAttribute
-            val isOpen = resolvedStyle.eventConfig.boundVisibilityValue ?: resolveBoundBoolAttr(
-                node = node,
-                attrNames = arrayOf("open", "visible", "isPresented"),
-                default = false,
-            )
+            val isOpen = resolvedStyle.eventConfig.visibilityValue
+                ?: readFirstBoolAttr(node, "open", "visible", "isPresented", default = false)
             if (!isOpen) return@registerElement
 
             val dismissOnBackPress = node.boolAttribute("dismissOnBackPress", default = true)
@@ -861,11 +845,7 @@ object LayoutViews {
             Dialog(
                 onDismissRequest = {
                     if (!isFrozen) {
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, "false", eventName = "dismiss")
-                        } else {
-                            session?.dispatchCustomEvent(node, "dismiss")
-                        }
+                        session?.dispatchCustomEvent(node, "dismiss")
                     }
                 },
                 properties = DialogProperties(
@@ -1070,6 +1050,81 @@ object LayoutViews {
     }
 
     @Composable
+    private fun RenderLink(
+        node: FyreNode,
+        modifier: Modifier,
+        resolvedStyle: FyreResolvedStyle,
+    ) {
+        val session = LocalFyreSession.current
+        val uriHandler = LocalUriHandler.current
+        val isFrozen = LocalFyreIsFrozenSnapshot.current
+        val enabled = !node.isDisabled
+        val rawDestination = node.attributeValue("destination")
+            ?: node.attributeValue("href")
+            ?: node.attributeValue("url")
+        val kids = node.renderableNonTemplateChildren()
+        val hasElementKids = kids.any { it.kind == dev.fyre.bridge.FyreNodeKind.ELEMENT }
+        val labelText = node.attributeValue("title") ?: node.attributeValue("label") ?: node.textContent.trim()
+
+        Box(
+            modifier = modifier
+                .semantics { role = Role.Button }
+                .clickable(enabled = enabled && !isFrozen) {
+                    if (!rawDestination.isNullOrBlank()) {
+                        val safe = SafeAttributes.sanitizeUrl(
+                            raw = rawDestination,
+                            context = FyreUrlContext.LINK,
+                            emitDiagnostic = true,
+                            attributeName = "href",
+                            tagName = node.tagName,
+                            nodeID = node.id,
+                        )
+                        if (safe != null) {
+                            val lower = safe.lowercase()
+                            if (lower.startsWith("mailto:") || lower.startsWith("tel:")) {
+                                try {
+                                    uriHandler.openUri(safe)
+                                } catch (_: Throwable) {
+                                }
+                            } else if (session != null) {
+                                session.navigate(safe)
+                            } else {
+                                try {
+                                    uriHandler.openUri(safe)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                    } else {
+                        session?.activate(node)
+                    }
+                },
+        ) {
+            CompositionLocalProvider(
+                LocalFyreBoxScope provides this,
+                LocalFyreRowScope provides null,
+                LocalFyreColumnScope provides null,
+            ) {
+                ApplyResolvedTextStyle(resolvedStyle) {
+                    if (hasElementKids) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            for (child in kids) {
+                                key(child.id) { NodeView(child) }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = labelText,
+                            color = resolvedStyle.textStyle.color
+                                ?: if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun RenderNavigationLink(
         node: FyreNode,
         modifier: Modifier,
@@ -1093,7 +1148,17 @@ object LayoutViews {
                 .semantics { role = Role.Button }
                 .clickable(enabled = enabled && !isFrozen) {
                     if (!destination.isNullOrBlank()) {
-                        session?.navigate(destination)
+                        val safe = SafeAttributes.sanitizeUrl(
+                            raw = destination,
+                            context = FyreUrlContext.NAVIGATION,
+                            emitDiagnostic = true,
+                            attributeName = "href",
+                            tagName = node.tagName,
+                            nodeID = node.id,
+                        )
+                        if (safe != null) {
+                            session?.navigate(safe)
+                        }
                     } else {
                         session?.activate(node)
                     }
@@ -1157,14 +1222,9 @@ object LayoutViews {
         val isFrozen = LocalFyreIsFrozenSnapshot.current
         val reducedMotion = LocalFyreReducedMotion.current
         val enabled = !node.isDisabled
-        val bindingName = extractBindingAttr(node, "isExpanded", "expanded", "open")
         val serverExpanded = when (val cs = node.controlState) {
             is FyreControlState.Checked -> cs.isChecked
-            else -> resolveBoundBoolAttr(
-                node = node,
-                attrNames = arrayOf("isExpanded", "expanded", "open"),
-                default = false,
-            )
+            else -> readFirstBoolAttr(node, "isExpanded", "expanded", "open", default = false)
         }
         var localExpanded by remember(node.id) { mutableStateOf(serverExpanded) }
         LaunchedEffect(serverExpanded, node.serverControlSyncRevision) {
@@ -1182,9 +1242,6 @@ object LayoutViews {
                         val next = !localExpanded
                         localExpanded = next
                         session?.editControl(node, FyreControlState.Checked(next))
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, next.toString())
-                        }
                     }
                     .padding(vertical = 8.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1489,28 +1546,15 @@ object LayoutViews {
         }
     }
 
-    internal fun extractBindingAttr(node: FyreNode, vararg attrNames: String): String? {
-        for (name in attrNames) {
-            val raw = node.attributeValue(name)?.trim() ?: continue
-            if (raw.startsWith("$") && raw.length > 1) {
-                return raw.removePrefix("$")
-            }
-        }
-        return null
-    }
-
-    internal fun resolveBoundBoolAttr(
+    private fun readFirstBoolAttr(
         node: FyreNode,
-        attrNames: Array<String>,
-        default: Boolean,
+        vararg attrNames: String,
+        default: Boolean = false,
     ): Boolean {
         for (name in attrNames) {
-            val raw = node.attributeValue(name)?.trim() ?: continue
-            if (raw.startsWith("$") && raw.length > 1) {
-                val binding = raw.removePrefix("$")
-                return node.boolAttribute(binding, default = default)
+            if (node.attributes.containsKey(name)) {
+                return node.boolAttribute(name, default = default)
             }
-            return node.boolAttribute(name, default = default)
         }
         return default
     }

@@ -20,7 +20,6 @@ sealed class ModifierExpr {
     data class BoolLit(val value: Boolean) : ModifierExpr()
     data object NullLit : ModifierExpr()
     data class HexColorLit(val raw: String) : ModifierExpr()
-    data class BindingRef(val name: String) : ModifierExpr()
     data class SlotRef(val name: String) : ModifierExpr()
     data class AttrRef(
         val name: String,

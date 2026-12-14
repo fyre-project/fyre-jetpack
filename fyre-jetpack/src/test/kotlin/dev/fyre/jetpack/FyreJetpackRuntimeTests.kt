@@ -123,18 +123,33 @@ class FyreJetpackRuntimeTests {
         assertEquals(1L, store.rootNode?.id)
         assertEquals(2, store.nodeCount)
 
-        // Advance to Long.MAX_VALUE then verify wrap-around to 1L succeeds!
-        assertTrue(store.apply(RenderCommit(tabID = 1L, sequence = Long.MAX_VALUE, ops = listOf(RenderOp.SetText(2L, "AtMax")))))
-        assertEquals(Long.MAX_VALUE, store.lastSequence)
-        assertTrue(store.apply(RenderCommit(tabID = 1L, sequence = 1L, ops = listOf(RenderOp.SetText(2L, "Wrapped")))))
-        assertEquals(1L, store.lastSequence)
-        assertEquals("Wrapped", store.node(2L)?.textValue)
-
-        // Fresh ResetDocument restart at sequence 1 after higher sequence
-        assertTrue(store.apply(RenderCommit(tabID = 1L, sequence = 5L, ops = listOf(RenderOp.SetText(2L, "Seq5")))))
-        assertTrue(store.apply(RenderCommit(tabID = 1L, sequence = 1L, ops = listOf(RenderOp.ResetDocument(initialTree)))))
+        // Reject sequence gaps without mutating the store, emitting FYRE-BRIDGE-001 and triggering resync.
+        var resyncRequested = 0
+        store.onSequenceGap = { _, _ -> resyncRequested += 1 }
+        val (rejectedGap, gapDiags) = FyreDiagnostics.withDiagnosticsCapture {
+            store.apply(RenderCommit(tabID = 1L, sequence = 5L, ops = listOf(RenderOp.SetText(2L, "CorruptedByGap"))))
+        }
+        assertFalse(rejectedGap)
+        assertTrue(gapDiags.any { it.code == FyreDiagnosticCode.BRIDGE_ERROR })
+        assertEquals(1, resyncRequested)
         assertEquals(1L, store.lastSequence)
         assertEquals("First", store.node(2L)?.textValue)
+
+        // Recovery ResetDocument after resync restores continuity cleanly.
+        assertTrue(store.apply(RenderCommit(tabID = 1L, sequence = 6L, ops = listOf(RenderOp.ResetDocument(initialTree)))))
+        assertEquals(6L, store.lastSequence)
+        assertEquals("First", store.node(2L)?.textValue)
+
+        // Verify unsigned ULong.MAX_VALUE (18446744073709551615UL) wraps cleanly to 1UL (NOT 0UL)!
+        val wrapStore = FyreNodeStore(geometry = GeometrySnapshot())
+        val u64Max = ULong.MAX_VALUE.toLong()
+        assertTrue(wrapStore.apply(RenderCommit(tabID = 1L, sequence = u64Max, ops = listOf(RenderOp.ResetDocument(initialTree)))))
+        assertEquals(ULong.MAX_VALUE, wrapStore.lastSequenceULong)
+        assertFalse(wrapStore.apply(RenderCommit(tabID = 1L, sequence = 0L, ops = listOf(RenderOp.SetText(2L, "ZeroBad")))))
+        assertEquals("First", wrapStore.node(2L)?.textValue)
+        assertTrue(wrapStore.apply(RenderCommit(tabID = 1L, sequence = 1L, ops = listOf(RenderOp.SetText(2L, "Wrapped")))))
+        assertEquals(1UL, wrapStore.lastSequenceULong)
+        assertEquals("Wrapped", wrapStore.node(2L)?.textValue)
     }
 
     @Test
@@ -240,7 +255,7 @@ class FyreJetpackRuntimeTests {
         }
         assertTrue(appliedInterned)
         assertEquals(listOf("fillMaxWidth()", "color(#2563EB)"), node2.resolvedStyleStatements)
-        assertEquals(2, internedDiags.count { it.code == FyreDiagnosticCode.MODIFIER_SYNTAX_ERROR })
+        assertEquals(2, internedDiags.count { it.code == FyreDiagnosticCode.BRIDGE_ERROR })
 
         // RemoveNode evicts descendants, clears focusedNodeID, and evicts GeometrySnapshot
         geometry.updateLayoutBox(4L, FyreRect(0.0, 0.0, 100.0, 50.0))

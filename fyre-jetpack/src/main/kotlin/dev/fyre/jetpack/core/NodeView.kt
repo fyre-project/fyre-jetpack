@@ -109,6 +109,7 @@ private val FOCUSABLE_INTERACTIVE_TAGS = setOf(
     "Stepper",
     "DatePicker",
     "ColorPicker",
+    "Link",
     "NavigationLink",
     "NavigationBarItem",
     "NavigationRailItem",
@@ -330,30 +331,50 @@ fun NodeView(
     val density = LocalDensity.current.density.coerceAtLeast(0.5f)
     val activeSession = if (isFrozen) null else session
 
-    // Fault-isolated non-composable style & modifier resolution.
-    val resolvedStyle = runCatching {
-        val applyContext = FyreModifierApplyContext(
-            node = node,
-            rowScope = rowScope,
-            columnScope = columnScope,
-            boxScope = boxScope,
-            onActivate = activeSession?.let { s -> { s.activate(node) } },
-            onBindingMutation = activeSession?.let { s -> { name, value -> s.applyLocalBindingMutation(node, name, value) } },
-        )
-        parser.parse(node = node, baseModifier = modifier, context = applyContext)
-    }.getOrElse { error ->
-        FyreDiagnostics.viewBuildError(
-            detail = "Failed to prepare modifiers for <$tag>: ${error.message}",
-            tagName = tag,
-            nodeID = node.id,
-        )
-        FyreResolvedStyle(modifier = modifier)
+    // Fault-isolated, memoized style & modifier resolution (re-evaluates only when style/scope/attr changes).
+    val resolvedStatements = node.resolvedStyleStatements
+    val inlineStyle = node.style
+    val modifierGen = registry.modifierGeneration
+    val usesAttrRead = remember(resolvedStatements, inlineStyle) {
+        (resolvedStatements?.any { it.contains("attr(") } == true) ||
+            (inlineStyle?.contains("attr(") == true)
+    }
+    val attrKey: Any = if (usesAttrRead) node.attributes else Unit
+    val resolvedStyle = remember(
+        node.id,
+        resolvedStatements,
+        inlineStyle,
+        modifierGen,
+        attrKey,
+        modifier,
+        rowScope,
+        columnScope,
+        boxScope,
+        activeSession,
+    ) {
+        runCatching {
+            val applyContext = FyreModifierApplyContext(
+                node = node,
+                rowScope = rowScope,
+                columnScope = columnScope,
+                boxScope = boxScope,
+                onActivate = activeSession?.let { s -> { s.activate(node) } },
+            )
+            parser.parse(node = node, baseModifier = modifier, context = applyContext)
+        }.getOrElse { error ->
+            FyreDiagnostics.viewBuildError(
+                detail = "Failed to prepare modifiers for <$tag>: ${error.message}",
+                tagName = tag,
+                nodeID = node.id,
+            )
+            FyreResolvedStyle(modifier = modifier)
+        }
     }
 
     val eventConfig = resolvedStyle.eventConfig
 
-    // If `$binding` visibility modifier evaluated to false, hide cleanly.
-    if (eventConfig.boundVisibilityValue == false) {
+    // If one-way `isPresented(...)` visibility modifier evaluated to false, hide cleanly.
+    if (eventConfig.visibilityValue == false) {
         return
     }
 
@@ -418,17 +439,12 @@ fun NodeView(
             node.id,
             eventConfig.tapGestureCount,
             eventConfig.tapGestureEventName,
-            eventConfig.tapGestureBindingName,
             eventConfig.hasLongPressGesture,
             eventConfig.longPressEventName,
         ) {
             detectTapGestures(
                 onTap = if (eventConfig.tapGestureCount == 1) {
                     {
-                        eventConfig.tapGestureBindingName?.let { bName ->
-                            val cur = node.boolAttribute(bName, default = false)
-                            activeSession.applyLocalBindingMutation(node, bName, (!cur).toString())
-                        }
                         activeSession.dispatchCustomEvent(node, eventConfig.tapGestureEventName)
                     }
                 } else {
@@ -436,10 +452,6 @@ fun NodeView(
                 },
                 onDoubleTap = if ((eventConfig.tapGestureCount ?: 0) >= 2) {
                     {
-                        eventConfig.tapGestureBindingName?.let { bName ->
-                            val cur = node.boolAttribute(bName, default = false)
-                            activeSession.applyLocalBindingMutation(node, bName, (!cur).toString())
-                        }
                         activeSession.dispatchCustomEvent(node, eventConfig.tapGestureEventName)
                     }
                 } else {
@@ -561,6 +573,15 @@ fun NodeView(
                     if (keyEvent.isCtrlPressed) mods += FyreKeyModifiers.CONTROL
                     if (keyEvent.isAltPressed) mods += FyreKeyModifiers.ALT
                     if (keyEvent.isMetaPressed) mods += FyreKeyModifiers.META
+                    if (keyEvent.nativeKeyEvent.repeatCount > 0) mods += FyreKeyModifiers.REPEAT
+
+                    // Android TV D-pad center activates focused interactive elements cleanly.
+                    if (keyEvent.key == Key.DirectionCenter && tag !in TEXT_FIELD_TAGS) {
+                        if (isDown) {
+                            activeSession.activate(node)
+                        }
+                        return@onKeyEvent true
+                    }
 
                     val keyLabel = keyEvent.key.toString().removePrefix("Key: ")
                     activeSession.dispatchKey(

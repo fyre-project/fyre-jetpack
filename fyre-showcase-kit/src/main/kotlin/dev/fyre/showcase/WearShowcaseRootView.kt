@@ -124,6 +124,7 @@ fun WearShowcaseRootView(
         }
     },
     modifier: Modifier = Modifier,
+    manageLifecycle: Boolean = true,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -151,9 +152,11 @@ fun WearShowcaseRootView(
         }
     }
 
-    DisposableEffect(controller) {
+    DisposableEffect(controller, manageLifecycle) {
         onDispose {
-            controller.shutdownAsync()
+            if (manageLifecycle) {
+                controller.shutdownAsync()
+            }
         }
     }
 

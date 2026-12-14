@@ -22,6 +22,8 @@ import dev.fyre.bridge.FyreClipboardCapability
 import dev.fyre.bridge.FyreFilePickerCapability
 import dev.fyre.bridge.FyreHapticsCapability
 import dev.fyre.bridge.FyreShareCapability
+import dev.fyre.jetpack.core.FyreUrlContext
+import dev.fyre.jetpack.core.SafeAttributes
 import dev.fyre.jetpack.core.dispatchInlineOrPost
 import dev.fyre.jetpack.core.resolveSafeMainDispatcher
 import kotlinx.coroutines.CancellableContinuation
@@ -383,9 +385,19 @@ class AndroidShareCapability private constructor(
     )
 
     override suspend fun share(title: String?, text: String?, url: String?): Boolean {
-        val payload = buildSharePayload(title = title, text = text, url = url)
+        val safeUrl = if (!url.isNullOrBlank()) {
+            SafeAttributes.sanitizeUrl(
+                raw = url,
+                context = FyreUrlContext.SHARE,
+                emitDiagnostic = true,
+                attributeName = "url",
+            ) ?: return false
+        } else {
+            null
+        }
+        val payload = buildSharePayload(title = title, text = text, url = safeUrl)
         if (payload.isBlank()) return false
-        customShare?.let { return it(title, text, url) }
+        customShare?.let { return it(title, text, safeUrl) }
         val ctx = appContext ?: return false
         return runCatching {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {

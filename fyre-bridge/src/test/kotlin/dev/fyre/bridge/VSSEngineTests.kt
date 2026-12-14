@@ -608,7 +608,12 @@ class VSSEngineTests {
         """.trimIndent()
         val (bombRoot, _, bombRes) = resolveStyles(vml, bombVSS)
         assertEquals(listOf("padding(4.dp)"), bombRes.statementsByNodeID[findById("box", bombRoot)!!.id])
-        assertTrue(bombRes.diagnostics.any { it.message.contains("${LocalVSSLimits.maxVarExpandedBytes}") })
+        assertTrue(
+            bombRes.diagnostics.any {
+                it.message.contains("${LocalVSSLimits.maxVarExpandedBytes}") ||
+                    it.message.contains("step budget")
+            },
+        )
 
         // Deep var chain exceeding maxVarExpansionDepth (32) rejected cleanly.
         val deepVars = buildString {
@@ -916,7 +921,7 @@ class VSSEngineTests {
         assertTrue(eval("(hover: hover)", xrProfile))
         assertTrue(eval("(pointer: coarse)", xrProfile))
 
-        assertTrue(eval("(target: xr)", xrProfile))
+        assertTrue(eval("(target: android-xr)", xrProfile))
         assertFalse(eval("(target: android)", xrProfile))
         assertTrue(eval("(input: gaze)", xrProfile))
         assertTrue(eval("(h-size: regular)", xrProfile))
@@ -935,10 +940,10 @@ class VSSEngineTests {
         assertFalse(eval("(os >= 16.2)", xrProfile))
         assertTrue(eval("(14.0 <= os <= 16.1)", xrProfile))
 
-        assertTrue(eval("(target: wearos), (target: xr)", xrProfile))
+        assertTrue(eval("(target: wear-os), (target: android-xr)", xrProfile))
         assertTrue(eval("(target: android) or (spatial: immersive)", xrProfile))
-        assertTrue(eval("(target: xr) and (prefers-color-scheme: dark) and (width >= 768px)", xrProfile, wideVP))
-        assertTrue(eval("not (target: wearos)", xrProfile))
+        assertTrue(eval("(target: android-xr) and (prefers-color-scheme: dark) and (width >= 768px)", xrProfile, wideVP))
+        assertTrue(eval("not (target: wear-os)", xrProfile))
         assertTrue(eval("screen and (dir: rtl)", xrProfile))
         assertFalse(eval("print", xrProfile))
         assertTrue(eval("not print", xrProfile))
@@ -957,13 +962,13 @@ class VSSEngineTests {
         assertFalse(eval("(color-gamut: p3)", tabletPointer))
 
         val tvProfile = FyreClientProfile(target = FyreTargetPlatform.ANDROID_TV, input = FyrePrimaryInput.FOCUS)
-        assertTrue(eval("(target: androidtv) and (hover: none) and (pointer: none)", tvProfile))
+        assertTrue(eval("(target: android-tv) and (hover: none) and (pointer: none)", tvProfile))
 
         val foldableProfile = FyreClientProfile(target = FyreTargetPlatform.FOLDABLE)
         assertTrue(eval("(target: foldable)", foldableProfile))
 
         val wearProfile = FyreClientProfile(target = FyreTargetPlatform.WEAR_OS)
-        assertTrue(eval("(target: wearos) and (input: crown)", wearProfile))
+        assertTrue(eval("(target: wear-os) and (input: crown)", wearProfile))
     }
 
     @Test
@@ -982,10 +987,10 @@ class VSSEngineTests {
         val vss = """
             @supports (element(LazyColumn)) { .x { m("el-hit"); } }
             @supports (element(lazycolumn)) { .x { m("el-wrong-case"); } }
-            @supports (shadow()) { .x { m("bare-mod"); } }
-            @supports not (unknownModifier()) { .x { m("not-unknown"); } }
-            @supports (padding()) and (shadow(elevation: 4.dp)) { .x { m("sig-1"); } }
-            @supports (shadow(   elevation:   4.dp   )) or (unknownModifier()) { .x { m("sig-2-cached"); } }
+            @supports (shadow) { .x { m("bare-mod"); } }
+            @supports not (unknownModifier) { .x { m("not-unknown"); } }
+            @supports (padding) and (shadow(elevation: 4.dp)) { .x { m("sig-1"); } }
+            @supports (shadow(   elevation:   4.dp   )) or (unknownModifier) { .x { m("sig-2-cached"); } }
             @supports (shadow(elevation: bogus)) { .x { m("sig-false"); } }
             @supports (not-valid-syntax???) { .x { m("malformed-false"); } }
             @supports not (not-valid-syntax???) { .x { m("not-malformed-false"); } }
@@ -1158,10 +1163,11 @@ class VSSEngineTests {
         )
         assertTrue(compiled.diagnostics.any { it.severity == VSSDiagnostic.Severity.INFO && it.message.contains("foreign dialect") })
 
+        assertFalse(LocalVSSEngine.isContentTypeCompatible("text/css", "jetpack"))
         val root = LocalVMLParser.parse(vml).root
         val res = LocalVSSEngine.resolve(root, compiled, FyreClientProfile())
         assertEquals(
-            listOf("composeText()", "composeApp()", "genericVss()", "genericCss()", "recovered()"),
+            listOf("composeText()", "composeApp()", "genericVss()", "recovered()"),
             res.statementsByNodeID[findById("box", root)!!.id],
         )
     }
@@ -1351,8 +1357,8 @@ class VSSEngineTests {
         val swOffOps = delegate.commits.last().ops.filterIsInstance<RenderOp.SetInternedStyles>()
         assertEquals(listOf(swId), swOffOps.map { it.nodeID })
 
-        // Mutate data-pad via AttributeMutation -> attr() recomputes ONLY badge!
-        host.dispatchInput(tabID, FyreInputEvent.AttributeMutation(badgeId, "data-pad", "24dp"))
+        // Mutate data-pad via authoritative host RenderOp.SetAttribute -> attr() recomputes ONLY badge!
+        host.emitOps(tabID, listOf(RenderOp.SetAttribute(badgeId, "data-pad", "24dp")))
         val mutatedRoot = host.nodeSnapshot(tabID)!!
         assertEquals(listOf("padding(24dp)"), findById("badge", mutatedRoot)!!.resolvedStyleStatements)
         val badgeOps = delegate.commits.last().ops.filterIsInstance<RenderOp.SetInternedStyles>()

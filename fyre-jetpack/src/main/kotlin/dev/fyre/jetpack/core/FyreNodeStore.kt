@@ -38,9 +38,14 @@ sealed class FyreScrollCommand {
 /**
  * Atomic [RenderCommit] applier and live document tree store for a single Fyre tab.
  *
- * Enforces monotonic non-zero commit sequences (including `Long.MAX_VALUE -> 1` wraparound and
- * fresh [RenderOp.ResetDocument] restarts), iterative duplicate-ID validation, interned VSS
- * style table resolution, and [GeometrySnapshot] eviction synchronization.
+ * Enforces `client-spec v1.2.0` §4.3 invariants:
+ * - Unsigned 64-bit monotonic sequence validation (`ULong.MAX_VALUE -> 1UL` wraparound, sequence `0` rejected).
+ * - Duplicate sequences (`seq == last`) ignored idempotently with zero mutation.
+ * - Sequence gaps & out-of-order commits REJECTED with zero mutation, emitting `FYRE-BRIDGE-001`
+ *   and invoking [onSequenceGap] (`requestResync`).
+ * - Atomic batch pre-validation rejecting missing parents, intra-subtree duplicate IDs, live-tree
+ *   ID collisions, and ancestor cycles with full rollback (zero mutation) before touching live state.
+ * - Authoritative `SetControlState` reconciliation using `acknowledgedEditRevision`.
  */
 class FyreNodeStore(
     val geometry: GeometrySnapshot? = null,
@@ -49,12 +54,17 @@ class FyreNodeStore(
     private var nodesByID = ConcurrentHashMap<FyreNodeID, FyreNode>()
     private var paintOrderByID = ConcurrentHashMap<FyreNodeID, Int>()
     private val scrollRequestCounter = AtomicLong(0L)
+    private var resyncPending: Boolean = false
 
     var rootNode: FyreNode? by mutableStateOf(null)
         private set
 
     var lastSequence: Long by mutableLongStateOf(0L)
         private set
+
+    /** Unsigned 64-bit view of [lastSequence] (`0UL..ULong.MAX_VALUE`). */
+    val lastSequenceULong: ULong
+        get() = lastSequence.toULong()
 
     var focusedNodeID: FyreNodeID? by mutableStateOf(null)
         private set
@@ -85,67 +95,56 @@ class FyreNodeStore(
         return nodesByID.values.firstOrNull { it.explicitID == explicitID }
     }
 
-    /** Returns all live nodes referencing `$bindingName` in their attributes or style statements. */
-    fun nodesReferencingBinding(bindingName: String): List<FyreNode> {
-        val clean = bindingName.trim().removePrefix("$")
-        if (clean.isEmpty()) return emptyList()
-        val token = "$$clean"
-        fun containsBindingToken(text: String): Boolean {
-            var idx = text.indexOf(token)
-            while (idx >= 0) {
-                val end = idx + token.length
-                val nextChar = text.getOrNull(end)
-                if (nextChar == null || (!nextChar.isLetterOrDigit() && nextChar != '_')) {
-                    return true
-                }
-                idx = text.indexOf(token, startIndex = end)
-            }
-            return false
-        }
-        return nodesByID.values.filter { candidate ->
-            candidate.attributes.values.any { it.trim() == token } ||
-                candidate.style?.let(::containsBindingToken) == true ||
-                candidate.resolvedStyleStatements?.any(::containsBindingToken) == true
-        }
-    }
-
     /**
-     * Applies [commit] atomically. Returns `true` if accepted and applied, or `false` if rejected
-     * due to an invalid/stale sequence or structural integrity error (such as duplicate node IDs).
+     * Applies [commit] atomically. Returns `true` if accepted and applied, or `false` if ignored
+     * (duplicate sequence) or rejected (sequence 0, sequence gap/out-of-order, duplicate IDs,
+     * cycle, or missing parent) with zero live state mutation.
      */
     fun apply(commit: RenderCommit): Boolean {
-        if (!validateSequence(commit)) {
-            FyreDiagnostics.emit(
-                severity = FyreDiagnosticSeverity.WARNING,
-                category = FyreDiagnosticCategory.BRIDGE,
-                code = FyreDiagnosticCode.BRIDGE_ERROR,
-                message = "Rejected out-of-order RenderCommit sequence=${commit.sequence} (last=$lastSequence).",
-            )
-            return false
-        }
-
-        val previousSeq = lastSequence
+        val seq: ULong = commit.sequence.toULong()
+        val last: ULong = lastSequence.toULong()
+        val expected: ULong = nextExpectedSequence(last)
         val startsWithReset = commit.ops.firstOrNull() is RenderOp.ResetDocument
 
-        // Pre-validate structural invariants (unique IDs across all ResetDocument / InsertSubtree ops)
-        // before mutating live SnapshotState.
-        if (!prevalidateCommit(commit)) {
+        // 1. Sequence 0 is always reserved/invalid.
+        if (seq == 0UL) {
+            FyreDiagnostics.bridgeError(
+                detail = "Rejected invalid RenderCommit sequence=0 (expected=$expected).",
+                hint = "Commit sequences MUST be non-zero u64 values wrapping u64::MAX -> 1.",
+            )
+            resyncPending = true
+            onSequenceGap?.invoke(expected.toLong(), 0L)
             return false
         }
 
-        // Detect sequence gaps (e.g. dropped RenderCommit) and trigger FYRE-BRIDGE-001 + resync.
-        if (previousSeq > 0L && previousSeq != Long.MAX_VALUE && commit.sequence > previousSeq + 1L && !startsWithReset) {
-            val expected = previousSeq + 1L
-            FyreDiagnostics.emit(
-                severity = FyreDiagnosticSeverity.WARNING,
-                category = FyreDiagnosticCategory.BRIDGE,
-                code = FyreDiagnosticCode.BRIDGE_ERROR,
-                message = "Sequence gap detected: expected=$expected, received=${commit.sequence}; requesting resync.",
-                hint = "A RenderCommit was skipped; host resync will reconcile the tree.",
-            )
-            onSequenceGap?.invoke(expected, commit.sequence)
+        // 2. Duplicate commit (seq == last) is an idempotent no-op with zero mutation & no resync.
+        if (last != 0UL && seq == last) {
+            return false
         }
 
+        // 3. Enforce strict unsigned continuity (last -> last+1, ULong.MAX_VALUE -> 1UL).
+        //    When a prior gap triggered requestResync, accept the recovery ResetDocument at any non-zero seq.
+        if (last != 0UL && seq != expected) {
+            if (!(resyncPending && startsWithReset)) {
+                FyreDiagnostics.bridgeError(
+                    detail = "Sequence mismatch: expected=$expected, received=$seq (last=$last); rejecting commit and requesting resync.",
+                    hint = "A RenderCommit was skipped or arrived out of order; host resync will reconcile the tree.",
+                )
+                resyncPending = true
+                onSequenceGap?.invoke(expected.toLong(), commit.sequence)
+                return false
+            }
+        }
+
+        // 4. Atomic batch pre-validation (missing parent, intra-subtree/live duplicate IDs, cycles, budget)
+        //    BEFORE mutating any live SnapshotState!
+        if (!prevalidateCommit(commit)) {
+            resyncPending = true
+            onSequenceGap?.invoke(expected.toLong(), commit.sequence)
+            return false
+        }
+
+        // 5. Commit is fully validated — apply all ops atomically.
         var structureChanged = false
         for (op in commit.ops) {
             if (op is RenderOp.ResetDocument || op is RenderOp.InsertSubtree || op is RenderOp.RemoveNode) {
@@ -157,6 +156,7 @@ class FyreNodeStore(
             recomputeTreePaintOrder()
         }
         lastSequence = commit.sequence
+        resyncPending = false
         return true
     }
 
@@ -195,6 +195,7 @@ class FyreNodeStore(
         focusChangeRevision = 0L
         pendingScrollCommands = emptyMap()
         lastSequence = 0L
+        resyncPending = false
         geometry?.reset()
     }
 
@@ -219,79 +220,106 @@ class FyreNodeStore(
         paintOrderByID = orderMap
     }
 
-    private fun validateSequence(commit: RenderCommit): Boolean {
-        val seq = commit.sequence
-        if (seq <= 0L) return false
-        val last = lastSequence
-        if (last == 0L) return true
-        if (seq > last) return true
-        if (last == Long.MAX_VALUE && seq == 1L) return true
-        // Allow fresh ResetDocument restarts (e.g., navigation to a new document starting at sequence 1).
-        val startsWithReset = commit.ops.firstOrNull() is RenderOp.ResetDocument
-        if (startsWithReset && seq == 1L) return true
-        return false
-    }
-
     private fun prevalidateCommit(commit: RenderCommit): Boolean {
-        val simulatedIDs = HashSet<FyreNodeID>(nodesByID.keys)
+        val simulatedParentByID = HashMap<FyreNodeID, FyreNodeID?>(nodesByID.size + 16)
+        val simulatedChildrenByID = HashMap<FyreNodeID, MutableList<FyreNodeID>>(nodesByID.size + 16)
+
+        val currentRoot = rootNode
+        if (currentRoot != null) {
+            val stack = ArrayDeque<FyreNode>()
+            stack.addLast(currentRoot)
+            while (stack.isNotEmpty()) {
+                val cur = stack.removeLast()
+                simulatedParentByID[cur.id] = cur.parent?.id
+                val kids = cur.children
+                if (kids.isNotEmpty()) {
+                    val childIDs = ArrayList<FyreNodeID>(kids.size)
+                    for (child in kids) {
+                        childIDs.add(child.id)
+                        stack.addLast(child)
+                    }
+                    simulatedChildrenByID[cur.id] = childIDs
+                }
+            }
+        }
+
         for (op in commit.ops) {
             when (op) {
                 is RenderOp.ResetDocument -> {
                     val freshIDs = collectUniqueSubtreeIDs(op.root)
                     if (freshIDs == null) {
-                        FyreDiagnostics.emit(
-                            severity = FyreDiagnosticSeverity.ERROR,
-                            category = FyreDiagnosticCategory.BRIDGE,
-                            code = FyreDiagnosticCode.BRIDGE_ERROR,
-                            message = "Rejected ResetDocument containing duplicate node IDs.",
+                        FyreDiagnostics.bridgeError(
+                            detail = "Rejected ResetDocument containing duplicate node IDs or cycle.",
+                            nodeID = op.root.id,
                         )
                         return false
                     }
-                    simulatedIDs.clear()
-                    simulatedIDs.addAll(freshIDs)
+                    if (freshIDs.size > MAX_TREE_NODES) {
+                        FyreDiagnostics.bridgeError(
+                            detail = "Rejected ResetDocument exceeding MAX_TREE_NODES ($MAX_TREE_NODES).",
+                            nodeID = op.root.id,
+                        )
+                        return false
+                    }
+                    simulatedParentByID.clear()
+                    simulatedChildrenByID.clear()
+                    addSubtreeToSimulation(op.root, parentID = null, simulatedParentByID, simulatedChildrenByID)
                 }
 
                 is RenderOp.InsertSubtree -> {
+                    if (!simulatedParentByID.containsKey(op.parentID)) {
+                        FyreDiagnostics.bridgeError(
+                            detail = "Rejected InsertSubtree: target parent ${op.parentID} does not exist.",
+                            nodeID = op.parentID,
+                        )
+                        return false
+                    }
                     val insertedIDs = collectUniqueSubtreeIDs(op.node)
                     if (insertedIDs == null) {
-                        FyreDiagnostics.emit(
-                            severity = FyreDiagnosticSeverity.ERROR,
-                            category = FyreDiagnosticCategory.BRIDGE,
-                            code = FyreDiagnosticCode.BRIDGE_ERROR,
-                            message = "Rejected InsertSubtree containing duplicate node IDs.",
+                        FyreDiagnostics.bridgeError(
+                            detail = "Rejected InsertSubtree containing intra-subtree duplicate node IDs or cycle.",
+                            nodeID = op.node.id,
+                        )
+                        return false
+                    }
+                    if (simulatedParentByID.size + insertedIDs.size > MAX_TREE_NODES) {
+                        FyreDiagnostics.bridgeError(
+                            detail = "Rejected InsertSubtree exceeding MAX_TREE_NODES ($MAX_TREE_NODES).",
                             nodeID = op.node.id,
                         )
                         return false
                     }
                     for (id in insertedIDs) {
-                        if (id in simulatedIDs) {
-                            FyreDiagnostics.emit(
-                                severity = FyreDiagnosticSeverity.ERROR,
-                                category = FyreDiagnosticCategory.BRIDGE,
-                                code = FyreDiagnosticCode.BRIDGE_ERROR,
-                                message = "Rejected InsertSubtree with colliding node ID $id.",
+                        if (simulatedParentByID.containsKey(id)) {
+                            FyreDiagnostics.bridgeError(
+                                detail = "Rejected InsertSubtree with colliding/ancestor node ID $id.",
                                 nodeID = id,
                             )
                             return false
                         }
                     }
-                    simulatedIDs.addAll(insertedIDs)
+                    addSubtreeToSimulation(op.node, parentID = op.parentID, simulatedParentByID, simulatedChildrenByID)
+                    simulatedChildrenByID.getOrPut(op.parentID) { ArrayList() }.add(op.node.id)
                 }
 
                 is RenderOp.RemoveNode -> {
-                    val existing = nodesByID[op.nodeID]
-                    if (existing != null) {
-                        val stack = ArrayDeque<FyreNode>()
-                        stack.addLast(existing)
+                    if (simulatedParentByID.containsKey(op.nodeID)) {
+                        val parentID = simulatedParentByID[op.nodeID]
+                        if (parentID != null) {
+                            simulatedChildrenByID[parentID]?.remove(op.nodeID)
+                        }
+                        val stack = ArrayDeque<FyreNodeID>()
+                        stack.addLast(op.nodeID)
                         while (stack.isNotEmpty()) {
-                            val cur = stack.removeLast()
-                            simulatedIDs.remove(cur.id)
-                            for (child in cur.children) {
-                                stack.addLast(child)
+                            val curID = stack.removeLast()
+                            simulatedParentByID.remove(curID)
+                            val kids = simulatedChildrenByID.remove(curID)
+                            if (kids != null) {
+                                for (childID in kids) {
+                                    stack.addLast(childID)
+                                }
                             }
                         }
-                    } else {
-                        simulatedIDs.remove(op.nodeID)
                     }
                 }
 
@@ -299,6 +327,29 @@ class FyreNodeStore(
             }
         }
         return true
+    }
+
+    private fun addSubtreeToSimulation(
+        root: FyreSubtreeNode,
+        parentID: FyreNodeID?,
+        parentByID: HashMap<FyreNodeID, FyreNodeID?>,
+        childrenByID: HashMap<FyreNodeID, MutableList<FyreNodeID>>,
+    ) {
+        val stack = ArrayDeque<Pair<FyreSubtreeNode, FyreNodeID?>>()
+        stack.addLast(root to parentID)
+        while (stack.isNotEmpty()) {
+            val (cur, pID) = stack.removeLast()
+            parentByID[cur.id] = pID
+            val kids = cur.children
+            if (kids.isNotEmpty()) {
+                val childIDs = ArrayList<FyreNodeID>(kids.size)
+                for (child in kids) {
+                    childIDs.add(child.id)
+                    stack.addLast(child to cur.id)
+                }
+                childrenByID[cur.id] = childIDs
+            }
+        }
     }
 
     private fun applyOp(op: RenderOp, styleTable: List<String>) {
@@ -315,17 +366,7 @@ class FyreNodeStore(
             }
 
             is RenderOp.InsertSubtree -> {
-                val parent = nodesByID[op.parentID]
-                if (parent == null) {
-                    FyreDiagnostics.emit(
-                        severity = FyreDiagnosticSeverity.WARNING,
-                        category = FyreDiagnosticCategory.BRIDGE,
-                        code = FyreDiagnosticCode.BRIDGE_ERROR,
-                        message = "InsertSubtree target parent ${op.parentID} not found.",
-                        nodeID = op.parentID,
-                    )
-                    return
-                }
+                val parent = nodesByID[op.parentID] ?: return
                 val newNode = FyreNode.fromSubtree(op.node, parent = parent)
                 indexSubtreeIteratively(newNode)
 
@@ -386,7 +427,7 @@ class FyreNodeStore(
 
             is RenderOp.SetControlState -> {
                 val node = nodesByID[op.nodeID] ?: return
-                node.applyServerControlState(op.state)
+                node.applyServerControlState(op.state, op.acknowledgedEditRevision)
             }
 
             is RenderOp.SetFocus -> {
@@ -444,12 +485,8 @@ class FyreNodeStore(
                     if (index in styleTable.indices) {
                         resolved.add(styleTable[index])
                     } else {
-                        FyreDiagnostics.emit(
-                            severity = FyreDiagnosticSeverity.WARNING,
-                            category = FyreDiagnosticCategory.MODIFIER,
-                            code = FyreDiagnosticCode.MODIFIER_SYNTAX_ERROR,
-                            message = "SetInternedStyles index $index out of bounds for styleTable size ${styleTable.size}.",
-                            tagName = node.tagName.ifEmpty { null },
+                        FyreDiagnostics.bridgeError(
+                            detail = "SetInternedStyles index $index out of bounds for styleTable size ${styleTable.size}.",
                             nodeID = node.id,
                         )
                     }
@@ -500,11 +537,22 @@ class FyreNodeStore(
             if (!seen.add(cur.id)) {
                 return null
             }
+            if (seen.size > MAX_TREE_NODES) {
+                return null
+            }
             val kids = cur.children
             for (i in kids.lastIndex downTo 0) {
                 stack.addLast(kids[i])
             }
         }
         return seen
+    }
+
+    companion object {
+        const val MAX_TREE_NODES: Int = 500_000
+
+        /** Next valid unsigned 64-bit sequence (`ULong.MAX_VALUE` wraps to `1UL`, never `0UL`). */
+        fun nextExpectedSequence(last: ULong): ULong =
+            if (last == 0UL || last == ULong.MAX_VALUE) 1UL else last + 1UL
     }
 }

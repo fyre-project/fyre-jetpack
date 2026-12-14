@@ -233,7 +233,7 @@ class FyreBridgeTests {
         val header = original.acceptHeaderValue
         assertTrue(header.startsWith("text/jetpack+vml; "))
         assertTrue(header.contains("tz=\"America/New_York\""))
-        assertTrue(header.contains("target=xr"))
+        assertTrue(header.contains("target=android-xr"))
         assertTrue(header.contains("spatial=immersive"))
         assertTrue(header.contains("dir=rtl"))
 

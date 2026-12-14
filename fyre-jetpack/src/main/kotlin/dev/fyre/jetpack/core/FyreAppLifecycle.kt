@@ -156,6 +156,7 @@ class FyreDeepLinkConfiguration(
     }
 
     private fun isValidDirectUri(uri: URI, scheme: String): Boolean {
+        if (!uri.rawUserInfo.isNullOrEmpty() || uri.rawAuthority?.contains('@') == true) return false
         if (scheme == "http" || scheme == "https") {
             val host = uri.host
             if (host.isNullOrBlank()) return false
@@ -186,7 +187,7 @@ class FyreDeepLinkConfiguration(
 
     companion object {
         private val DEFAULT_ALLOWED_SCHEMES = setOf("https", "http")
-        private val FORBIDDEN_SCHEMES = setOf("javascript", "vbscript", "data")
+        private val FORBIDDEN_SCHEMES = setOf("javascript", "vbscript", "data", "file", "intent", "content")
 
         internal fun containsForbiddenRawSequence(value: String): Boolean {
             val lower = value.lowercase()
@@ -248,9 +249,18 @@ class FyreDeepLinkRouter(
 
     fun resolve(incomingUri: Uri): String? = configuration.resolve(incomingUri)
 
-    /** Resolves [incomingUrl] and navigates [session] if accepted; returns resolved URL or `null`. */
+    /** Resolves [incomingUrl] and navigates [session] if accepted; emits `FYRE-NAV-003` and returns `null` if rejected. */
     fun handle(incomingUrl: String, session: FyreTabSession): String? {
-        val resolved = configuration.resolve(incomingUrl) ?: return null
+        val resolved = configuration.resolve(incomingUrl)
+        if (resolved == null) {
+            FyreDiagnostics.emit(
+                severity = FyreDiagnosticSeverity.WARNING,
+                category = FyreDiagnosticCategory.NAVIGATION,
+                code = FyreDiagnosticCode.NAVIGATION_FAILURE,
+                message = "Rejected unsafe deep link '$incomingUrl'.",
+            )
+            return null
+        }
         session.navigate(resolved)
         return resolved
     }
@@ -313,8 +323,7 @@ class FyreWindowCoordinator {
         targetName: String? = null,
         features: String? = null,
     ): FyreWindowOpenRequest? {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty() || FyreDeepLinkConfiguration.containsNullOrControlBytes(trimmed)) return null
+        val trimmed = SafeAttributes.sanitizeUrl(url, FyreUrlContext.NAVIGATION) ?: return null
         val scheme = runCatching { URI(trimmed).scheme?.lowercase() }.getOrNull() ?: return null
         if (scheme.isEmpty() || scheme in FORBIDDEN_SCHEMES) return null
 
@@ -365,7 +374,7 @@ class FyreWindowCoordinator {
 
     companion object {
         const val MAX_RETAINED_REQUESTS: Int = 64
-        private val FORBIDDEN_SCHEMES = setOf("javascript", "vbscript", "data")
+        private val FORBIDDEN_SCHEMES = setOf("javascript", "vbscript", "data", "file", "intent", "content")
     }
 }
 
@@ -473,7 +482,7 @@ data class FyreRestorableSessionState(
         const val MAX_CAPTURED_SCROLL_CONTAINERS: Int = 64
         const val BUNDLE_STATE_KEY: String = "dev.fyre.jetpack.restorableSessionState"
 
-        private val FORBIDDEN_SCHEMES = setOf("javascript", "vbscript", "data", "file")
+        private val FORBIDDEN_SCHEMES = setOf("javascript", "vbscript", "data", "file", "intent", "content")
 
         /** Captures a bounded restorable snapshot from [session] (capped at 64 scroll offsets). */
         fun capture(session: FyreTabSession): FyreRestorableSessionState? {

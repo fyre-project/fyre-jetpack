@@ -212,15 +212,15 @@ fun FyreView(
 
     val refreshRateHz = remember(context) { detectDisplayRefreshRateHz(context) }
 
-    // Live safe-area, IME & preferredTextScale CSS `env(...)` synchronization.
+    // Live safe-area, IME & preferredTextScale CSS `env(...)` synchronization (physical TRBL insets, RTL-safe).
     val safeDrawing = WindowInsets.safeDrawing
     val ime = WindowInsets.ime
     val cssEnv = FyreCSSEnv(
         safeAreaTop = safeDrawing.getTop(density) / density.density.toDouble(),
+        safeAreaRight = safeDrawing.getRight(density, LayoutDirection.Ltr) / density.density.toDouble(),
         safeAreaBottom = safeDrawing.getBottom(density) / density.density.toDouble(),
-        safeAreaLeading = safeDrawing.getLeft(density, layoutDirection) / density.density.toDouble(),
-        safeAreaTrailing = safeDrawing.getRight(density, layoutDirection) / density.density.toDouble(),
-        keyboardInsetBottom = ime.getBottom(density) / density.density.toDouble(),
+        safeAreaLeft = safeDrawing.getLeft(density, LayoutDirection.Ltr) / density.density.toDouble(),
+        keyboardHeight = ime.getBottom(density) / density.density.toDouble(),
         preferredTextScale = density.fontScale.toDouble().coerceAtLeast(0.5),
     )
     LaunchedEffect(session, cssEnv) {
@@ -334,8 +334,8 @@ fun FyreView(
                 )
             }
 
-            // 4. Optional Node Highlight & Diagnostics Overlays (controlled by showDebugOverlays).
-            if (showDebugOverlays) {
+            // 4. Optional Node Highlight & Diagnostics Overlays (strictly DEBUG-only).
+            if (BuildConfig.DEBUG && showDebugOverlays) {
                 FyreNodeHighlightOverlay(session = session)
                 FyreDiagnosticsOverlay(session = session)
             }

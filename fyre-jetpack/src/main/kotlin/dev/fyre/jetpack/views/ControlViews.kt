@@ -170,7 +170,6 @@ object ControlViews {
         registry.registerElement("Switch") { node, modifier, _ ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = LayoutViews.extractBindingAttr(node, "checked", "isOn", "selected")
             val checked = resolveCheckedState(node)
             val enabled = !node.isDisabled
             Switch(
@@ -178,9 +177,6 @@ object ControlViews {
                 onCheckedChange = { newValue ->
                     if (!isFrozen) {
                         session?.editControl(node, FyreControlState.Checked(newValue))
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, newValue.toString())
-                        }
                     }
                 },
                 modifier = modifier,
@@ -191,15 +187,11 @@ object ControlViews {
         registry.registerElement("Checkbox") { node, modifier, _ ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = LayoutViews.extractBindingAttr(node, "checked", "selected", "isOn")
             val checked = resolveCheckedState(node)
             val enabled = !node.isDisabled
             val onChange: (Boolean) -> Unit = { newValue ->
                 if (!isFrozen) {
                     session?.editControl(node, FyreControlState.Checked(newValue))
-                    if (bindingName != null) {
-                        session?.applyLocalBindingMutation(node, bindingName, newValue.toString())
-                    }
                 }
             }
             val kids = node.renderableNonTemplateChildren()
@@ -252,7 +244,7 @@ object ControlViews {
                         val nextChecked = toggleState != ToggleableState.On
                         val nextName = if (nextChecked) "on" else "off"
                         session?.editControl(node, FyreControlState.Checked(nextChecked))
-                        session?.dispatchAttributeMutation(node, "state", nextName)
+                        session?.dispatchCustomEvent(node, "change", mapOf("state" to nextName))
                     }
                 },
                 modifier = modifier,
@@ -263,7 +255,6 @@ object ControlViews {
         registry.registerElement("RadioButton") { node, modifier, _ ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = LayoutViews.extractBindingAttr(node, "selected", "checked")
             val selected = resolveCheckedState(node)
             val enabled = !node.isDisabled
             RadioButton(
@@ -271,9 +262,6 @@ object ControlViews {
                 onClick = {
                     if (!isFrozen) {
                         session?.editControl(node, FyreControlState.Checked(true))
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, "true")
-                        }
                         session?.activate(node)
                     }
                 },
@@ -342,7 +330,6 @@ object ControlViews {
         registry.registerElement("FilterChip") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = LayoutViews.extractBindingAttr(node, "selected", "checked")
             val selected = resolveCheckedState(node)
             val enabled = !node.isDisabled
             val labelSlot = node.templateChild("label")
@@ -356,9 +343,6 @@ object ControlViews {
                     if (!isFrozen) {
                         val next = !selected
                         session?.editControl(node, FyreControlState.Checked(next))
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, next.toString())
-                        }
                         session?.activate(node)
                     }
                 },
@@ -404,7 +388,6 @@ object ControlViews {
         registry.registerElement("InputChip") { node, modifier, resolvedStyle ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = LayoutViews.extractBindingAttr(node, "selected", "checked")
             val selected = resolveCheckedState(node)
             val enabled = !node.isDisabled
             val labelSlot = node.templateChild("label")
@@ -418,9 +401,6 @@ object ControlViews {
                     if (!isFrozen) {
                         val next = !selected
                         session?.editControl(node, FyreControlState.Checked(next))
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, next.toString())
-                        }
                         session?.activate(node)
                     }
                 },
@@ -597,27 +577,16 @@ object ControlViews {
         registry.registerElement("DropdownMenu") { node, modifier, _ ->
             val session = LocalFyreSession.current
             val isFrozen = LocalFyreIsFrozenSnapshot.current
-            val bindingName = LayoutViews.extractBindingAttr(node, "open", "expanded")
-            val attrName = if (node.attributes.containsKey("open")) "open" else "expanded"
-            val expanded = LayoutViews.resolveBoundBoolAttr(
-                node = node,
-                attrNames = arrayOf("open", "expanded"),
-                default = false,
-            )
+            val expanded = when {
+                node.attributes.containsKey("open") -> node.boolAttribute("open", default = false)
+                node.attributes.containsKey("expanded") -> node.boolAttribute("expanded", default = false)
+                else -> false
+            }
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = {
                     if (!isFrozen) {
-                        if (bindingName != null) {
-                            session?.applyLocalBindingMutation(node, bindingName, "false", eventName = "dismiss")
-                        } else {
-                            session?.dispatchAttributeMutation(
-                                node = node,
-                                name = attrName,
-                                value = "false",
-                                eventName = "dismiss",
-                            )
-                        }
+                        session?.dispatchCustomEvent(node, "dismiss")
                     }
                 },
                 modifier = modifier,
@@ -846,15 +815,11 @@ object ControlViews {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
         val onSubmit = LocalFyreOnSubmit.current
-        val bindingName = LayoutViews.extractBindingAttr(node, "value", "text")
-        val serverText = when (val cs = node.controlState) {
-            is FyreControlState.Text -> cs.value
-            else -> if (bindingName != null) {
-                node.attributeValue(bindingName) ?: ""
-            } else {
-                node.attributeValue("value") ?: node.attributeValue("text") ?: ""
-            }
-        }
+        val serverTextState = node.controlState as? FyreControlState.Text
+        val serverText = serverTextState?.value
+            ?: node.attributeValue("value")
+            ?: node.attributeValue("text")
+            ?: ""
         val syncRev = node.serverControlSyncRevision
 
         val textFieldState = remember(node.id) { TextFieldState(initialText = serverText) }
@@ -882,24 +847,37 @@ object ControlViews {
                 lastSyncedServerRev = syncRev
                 lastAppliedServerText = serverText
                 lastDispatchedText = serverText
-                textFieldState.setTextAndPlaceCursorAtEnd(serverText)
-            }
-        }
-
-        LaunchedEffect(node.id, textFieldState, session, isFrozen, bindingName) {
-            snapshotFlow { textFieldState.text.toString() }.collect { updated ->
-                if (!isFrozen && updated != lastDispatchedText) {
-                    lastDispatchedText = updated
-                    session?.editControl(node, FyreControlState.Text(value = updated))
-                    lastObservedOutboundRev = node.outboundEditRevision
-                    if (bindingName != null) {
-                        session?.applyLocalBindingMutation(node, bindingName, updated)
+                val selStart = serverTextState?.selectionStart?.coerceIn(0, serverText.length)
+                val selEnd = serverTextState?.selectionEnd?.coerceIn(0, serverText.length)
+                if (selStart != null && selEnd != null) {
+                    textFieldState.edit {
+                        replace(0, length, serverText)
+                        selection = TextRange(selStart, selEnd)
                     }
+                } else {
+                    textFieldState.setTextAndPlaceCursorAtEnd(serverText)
                 }
             }
         }
 
-        // Wire IME composition phases (START / UPDATE / END) to Crane bridge, emitting only the committed slice on END.
+        LaunchedEffect(node.id, textFieldState, session, isFrozen) {
+            snapshotFlow { textFieldState.text.toString() to textFieldState.selection }.collect { (updated, sel) ->
+                if (!isFrozen && updated != lastDispatchedText) {
+                    lastDispatchedText = updated
+                    session?.editControl(
+                        node,
+                        FyreControlState.Text(
+                            value = updated,
+                            selectionStart = sel.start,
+                            selectionEnd = sel.end,
+                        ),
+                    )
+                    lastObservedOutboundRev = node.outboundEditRevision
+                }
+            }
+        }
+
+        // Wire IME composition phases (START / UPDATE / END / CANCEL) to Crane bridge.
         LaunchedEffect(node.id, textFieldState, session, isFrozen) {
             var previousComposition: TextRange? = null
             var previousCompositionText: String? = null
@@ -937,7 +915,11 @@ object ControlViews {
                         val delta = textStr.length - previousTextLength
                         val end = (prevComp.max + delta).coerceIn(start, textStr.length)
                         val committedSlice = textStr.substring(start, end)
-                        session.dispatchIME(node, FyreIMEPhase.END, committedSlice)
+                        if (committedSlice.isEmpty() && !previousCompositionText.isNullOrEmpty()) {
+                            session.dispatchIME(node, FyreIMEPhase.CANCEL, "")
+                        } else {
+                            session.dispatchIME(node, FyreIMEPhase.END, committedSlice)
+                        }
                         previousCompositionText = null
                     }
                 }
@@ -1088,7 +1070,6 @@ object ControlViews {
     private fun RenderSliderControl(node: FyreNode, modifier: Modifier) {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
-        val bindingName = LayoutViews.extractBindingAttr(node, "value")
         val enabled = !node.isDisabled
 
         val numeric = node.controlState as? FyreControlState.Numeric
@@ -1123,7 +1104,6 @@ object ControlViews {
         }
 
         val rawValue = numeric?.value
-            ?: (bindingName?.let { node.doubleAttribute(it) })
             ?: node.doubleAttribute("value")
             ?: safeMin.toDouble()
         val safeInitial = if (rawValue.isFinite()) {
@@ -1170,9 +1150,6 @@ object ControlViews {
                             step = rawStep,
                         ),
                     )
-                    if (bindingName != null) {
-                        session?.applyLocalBindingMutation(node, bindingName, clamped.toDouble().toString())
-                    }
                 }
             },
             modifier = modifier,
@@ -1186,21 +1163,17 @@ object ControlViews {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
         val enabled = !node.isDisabled
-        val startBinding = LayoutViews.extractBindingAttr(node, "start")
-        val endBinding = LayoutViews.extractBindingAttr(node, "end")
         val numeric = node.controlState as? FyreControlState.Numeric
         val minVal = (numeric?.min ?: node.doubleAttribute("min"))?.takeIf { it.isFinite() }?.toFloat() ?: 0f
         val maxVal = (numeric?.max ?: node.doubleAttribute("max"))?.takeIf { it.isFinite() }?.toFloat() ?: 1f
         val (safeMin, safeMax) = if (minVal < maxVal) minVal to maxVal else 0f to 1f
         val serverStart = (
             numeric?.value?.toFloat()
-                ?: startBinding?.let { node.doubleAttribute(it)?.toFloat() }
                 ?: node.doubleAttribute("start")?.toFloat()
                 ?: safeMin
             ).coerceIn(safeMin, safeMax)
         val serverEnd = (
-            endBinding?.let { node.doubleAttribute(it)?.toFloat() }
-                ?: node.doubleAttribute("end")?.toFloat()
+            node.doubleAttribute("end")?.toFloat()
                 ?: safeMax
             ).coerceIn(serverStart, safeMax)
         val steps = node.intAttribute("steps")?.coerceIn(0, 1_000) ?: 0
@@ -1247,12 +1220,6 @@ object ControlViews {
                             max = safeMax.toDouble(),
                         ),
                     )
-                    if (startBinding != null) {
-                        session?.applyLocalBindingMutation(node, startBinding, clampedStart.toDouble().toString())
-                    }
-                    if (endBinding != null) {
-                        session?.applyLocalBindingMutation(node, endBinding, clampedEnd.toDouble().toString())
-                    }
                     session?.dispatchCustomEvent(
                         node = node,
                         name = "rangeChange",
@@ -1273,7 +1240,6 @@ object ControlViews {
     ) {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
-        val bindingName = LayoutViews.extractBindingAttr(node, "value")
         val enabled = !node.isDisabled
         val numeric = node.controlState as? FyreControlState.Numeric
         val min = numeric?.min ?: node.doubleAttribute("min") ?: 0.0
@@ -1282,7 +1248,6 @@ object ControlViews {
         val step = (numeric?.step ?: node.doubleAttribute("step") ?: 1.0)
             .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
         val serverValue = (numeric?.value
-            ?: bindingName?.let { node.doubleAttribute(it) }
             ?: node.doubleAttribute("value")
             ?: safeMin).coerceIn(safeMin, safeMax)
 
@@ -1306,9 +1271,6 @@ object ControlViews {
                 node,
                 FyreControlState.Numeric(value = clamped, min = safeMin, max = safeMax, step = step),
             )
-            if (bindingName != null) {
-                session?.applyLocalBindingMutation(node, bindingName, clamped.toString())
-            }
         }
 
         Row(
@@ -1362,15 +1324,13 @@ object ControlViews {
     private fun RenderDatePickerControl(node: FyreNode, modifier: Modifier) {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
-        val bindingName = LayoutViews.extractBindingAttr(node, "date", "value", "selection")
         val enabled = !node.isDisabled
         val inlineMode = node.boolAttribute("inline", default = false)
         val label = node.attributeValue("label") ?: node.attributeValue("title") ?: "Date"
 
         val serverIso = when (val cs = node.controlState) {
             is FyreControlState.Date -> cs.iso8601
-            else -> bindingName?.let { node.attributeValue(it) }
-                ?: node.attributeValue("date")
+            else -> node.attributeValue("date")
                 ?: node.attributeValue("value")
                 ?: node.attributeValue("selection")
                 ?: LocalDate.now().toString()
@@ -1387,9 +1347,6 @@ object ControlViews {
             if (isFrozen || !enabled) return
             currentIso = iso
             session?.editControl(node, FyreControlState.Date(iso8601 = iso))
-            if (bindingName != null) {
-                session?.applyLocalBindingMutation(node, bindingName, iso)
-            }
         }
 
         if (inlineMode) {
@@ -1484,14 +1441,12 @@ object ControlViews {
     private fun RenderColorPickerControl(node: FyreNode, modifier: Modifier) {
         val session = LocalFyreSession.current
         val isFrozen = LocalFyreIsFrozenSnapshot.current
-        val bindingName = LayoutViews.extractBindingAttr(node, "color", "value", "selection")
         val enabled = !node.isDisabled
         val label = node.attributeValue("label") ?: node.attributeValue("title") ?: "Color"
 
         val serverHex = when (val cs = node.controlState) {
             is FyreControlState.Color -> cs.cssValue
-            else -> bindingName?.let { node.attributeValue(it) }
-                ?: node.attributeValue("color")
+            else -> node.attributeValue("color")
                 ?: node.attributeValue("value")
                 ?: node.attributeValue("selection")
                 ?: COLOR_PICKER_SWATCHES.first()
@@ -1547,9 +1502,6 @@ object ControlViews {
                             .clickable(enabled = enabled && !isFrozen) {
                                 currentHex = swatchHex
                                 session?.editControl(node, FyreControlState.Color(cssValue = swatchHex))
-                                if (bindingName != null) {
-                                    session?.applyLocalBindingMutation(node, bindingName, swatchHex)
-                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1677,11 +1629,12 @@ object ControlViews {
     private fun resolveCheckedState(node: FyreNode): Boolean {
         val cs = node.controlState
         if (cs is FyreControlState.Checked) return cs.isChecked
-        return LayoutViews.resolveBoundBoolAttr(
-            node = node,
-            attrNames = arrayOf("checked", "selected", "isOn"),
-            default = false,
-        )
+        for (attr in arrayOf("checked", "selected", "isOn")) {
+            if (node.attributes.containsKey(attr)) {
+                return node.boolAttribute(attr, default = false)
+            }
+        }
+        return false
     }
 
     private fun parseClampedProgress(raw: String, node: FyreNode): Float {

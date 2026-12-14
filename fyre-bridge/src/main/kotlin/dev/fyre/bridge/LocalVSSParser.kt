@@ -1,7 +1,5 @@
 package dev.fyre.bridge
 
-import java.net.URI
-
 // MARK: - VSS 1.0 Security & Resource Limits (§2.3)
 
 /** Resource and security bounds enforced by the VSS 1.0 Core parser and engine (§2.3). */
@@ -410,16 +408,17 @@ object LocalVSSParser {
         baseURL: String? = null,
         allowDataScheme: Boolean = false,
     ): String? {
-        if (allowDataScheme) {
-            val trimmed = rawURL.trim()
-            if (trimmed.startsWith("data:", ignoreCase = true)) {
-                for (ch in trimmed) {
-                    if (ch.code < 0x20 || ch.code == 0x7F) return null
-                }
-                return if (runCatching { URI(trimmed) }.isSuccess) trimmed else null
-            }
+        val trimmed = rawURL.trim()
+        if (trimmed.isEmpty()) return null
+        for (ch in trimmed) {
+            if (ch.code < 0x20 || ch.code == 0x7F) return null
         }
-        return NativeCraneMock.nativeVssResolveUrl(rawURL, baseURL)
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("data:")) {
+            if (!allowDataScheme) return null
+            if (lower.startsWith("data:text/html") || lower.startsWith("data:image/svg+xml")) return null
+        }
+        return NativeCraneMock.nativeVssResolveUrlEx(rawURL, baseURL, allowDataScheme)
     }
 
     /** Wraps a CSS Media Queries Level 4/5 query list for native evaluation by [VSSMediaEvaluator]. */
@@ -440,7 +439,12 @@ object LocalVSSParser {
         return urls
     }
 
-    private fun extractTopLevelItems(cleaned: String, baseURL: String?): List<VSSStylesheetItem> {
+    private fun extractTopLevelItems(
+        cleaned: String,
+        baseURL: String?,
+        depth: Int = 0,
+    ): List<VSSStylesheetItem> {
+        if (depth >= LocalVSSLimits.maxNestingDepth) return emptyList()
         val items = mutableListOf<VSSStylesheetItem>()
         val n = cleaned.length
         var i = 0
@@ -570,27 +574,52 @@ object LocalVSSParser {
                             }
                         } else {
                             canAcceptImport = false
-                            val target = if (prelude.isEmpty()) {
-                                VSSLayerTarget.Anonymous
-                            } else {
-                                VSSLayerTarget.Named(prelude.split('.').map { it.trim() }.filter { it.isNotEmpty() })
+                            val body = blockBody.orEmpty()
+                            if (depth + 1 < LocalVSSLimits.maxNestingDepth &&
+                                !exceedsBlockNestingDepth(body, LocalVSSLimits.maxNestingDepth - depth - 1)
+                            ) {
+                                val target = if (prelude.isEmpty()) {
+                                    VSSLayerTarget.Anonymous
+                                } else {
+                                    VSSLayerTarget.Named(prelude.split('.').map { it.trim() }.filter { it.isNotEmpty() })
+                                }
+                                items.add(
+                                    VSSStylesheetItem.LayerBlock(
+                                        target = target,
+                                        items = extractTopLevelItems(body, baseURL, depth + 1),
+                                    ),
+                                )
                             }
-                            items.add(
-                                VSSStylesheetItem.LayerBlock(
-                                    target = target,
-                                    items = extractTopLevelItems(blockBody.orEmpty(), baseURL),
-                                ),
-                            )
                         }
                     }
 
                     "media" -> {
                         canAcceptImport = false
-                        if (hasBlock && !exceedsBlockNestingDepth(blockBody.orEmpty(), LocalVSSLimits.maxNestingDepth - 1)) {
+                        val body = blockBody.orEmpty()
+                        if (hasBlock &&
+                            depth + 1 < LocalVSSLimits.maxNestingDepth &&
+                            !exceedsBlockNestingDepth(body, LocalVSSLimits.maxNestingDepth - depth - 1)
+                        ) {
                             items.add(
                                 VSSStylesheetItem.MediaBlock(
                                     query = parseMediaQueryList(prelude),
-                                    items = extractTopLevelItems(blockBody.orEmpty(), baseURL),
+                                    items = extractTopLevelItems(body, baseURL, depth + 1),
+                                ),
+                            )
+                        }
+                    }
+
+                    "supports" -> {
+                        canAcceptImport = false
+                        val body = blockBody.orEmpty()
+                        if (hasBlock &&
+                            depth + 1 < LocalVSSLimits.maxNestingDepth &&
+                            !exceedsBlockNestingDepth(body, LocalVSSLimits.maxNestingDepth - depth - 1)
+                        ) {
+                            items.add(
+                                VSSStylesheetItem.SupportsBlock(
+                                    condition = parseSupportsCondition(prelude),
+                                    items = extractTopLevelItems(body, baseURL, depth + 1),
                                 ),
                             )
                         }
@@ -709,5 +738,132 @@ object LocalVSSParser {
             return s.substring(idx, close).trim().ifEmpty { null }
         }
         return null
+    }
+
+    /** Parses a VSS `@supports` condition supporting `not`, `and`, `or`, `element(...)`, and modifier calls. */
+    fun parseSupportsCondition(source: String, depth: Int = 0): VSSSupportsCondition {
+        if (depth >= LocalVSSLimits.maxNestingDepth) return VSSSupportsCondition.Invalid
+        val trimmed = stripOuterParens(source.trim()) ?: return VSSSupportsCondition.Invalid
+        if (trimmed.isEmpty()) return VSSSupportsCondition.Invalid
+
+        // Top-level `or` / `and` splitting outside parentheses and quotes.
+        val orParts = splitTopLevelKeyword(trimmed, "or")
+        if (orParts.size > 1) {
+            return VSSSupportsCondition.Or(orParts.map { parseSupportsCondition(it, depth + 1) })
+        }
+        val andParts = splitTopLevelKeyword(trimmed, "and")
+        if (andParts.size > 1) {
+            return VSSSupportsCondition.And(andParts.map { parseSupportsCondition(it, depth + 1) })
+        }
+
+        if (trimmed.length > 4 && trimmed.startsWith("not", ignoreCase = true) && trimmed[3].isWhitespace()) {
+            val rest = trimmed.substring(3).trim()
+            if (rest.isEmpty()) return VSSSupportsCondition.Invalid
+            return VSSSupportsCondition.Not(parseSupportsCondition(rest, depth + 1))
+        }
+
+        val openParen = trimmed.indexOf('(')
+        if (openParen > 0 && trimmed.endsWith(")")) {
+            val fnName = trimmed.substring(0, openParen).trim()
+            val inner = trimmed.substring(openParen + 1, trimmed.length - 1).trim()
+            if (fnName.equals("element", ignoreCase = true)) {
+                return if (inner.isNotEmpty()) VSSSupportsCondition.Element(inner) else VSSSupportsCondition.Invalid
+            }
+            if (fnName.isNotEmpty() && fnName.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+                return VSSSupportsCondition.Modifier(
+                    name = fnName,
+                    arguments = inner,
+                    normalizedQuery = "$fnName($inner)",
+                )
+            }
+            return VSSSupportsCondition.Invalid
+        }
+
+        if (trimmed.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+            return VSSSupportsCondition.Modifier(
+                name = trimmed,
+                arguments = null,
+                normalizedQuery = trimmed,
+            )
+        }
+        return VSSSupportsCondition.Invalid
+    }
+
+    private fun stripOuterParens(raw: String): String? {
+        var s = raw.trim()
+        var iterations = 0
+        while (s.startsWith("(") && s.endsWith(")")) {
+            iterations += 1
+            if (iterations > LocalVSSLimits.maxNestingDepth) return null
+            var depth = 0
+            var quote: Char? = null
+            var wrapsWhole = true
+            for (idx in s.indices) {
+                val ch = s[idx]
+                val q = quote
+                if (q != null) {
+                    if (ch == '\\' && idx + 1 < s.length) continue
+                    if (ch == q) quote = null
+                } else {
+                    when (ch) {
+                        '"', '\'' -> quote = ch
+                        '(' -> depth += 1
+                        ')' -> {
+                            depth -= 1
+                            if (depth == 0 && idx < s.lastIndex) {
+                                wrapsWhole = false
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if (!wrapsWhole || depth != 0) break
+            s = s.substring(1, s.length - 1).trim()
+        }
+        return s
+    }
+
+    private fun splitTopLevelKeyword(input: String, keyword: String): List<String> {
+        val parts = mutableListOf<String>()
+        var depth = 0
+        var quote: Char? = null
+        var start = 0
+        var i = 0
+        val kwLen = keyword.length
+        while (i < input.length) {
+            val ch = input[i]
+            val q = quote
+            if (q != null) {
+                if (ch == '\\' && i + 1 < input.length) {
+                    i += 2
+                    continue
+                }
+                if (ch == q) quote = null
+                i += 1
+                continue
+            }
+            when (ch) {
+                '"', '\'' -> quote = ch
+                '(' -> depth += 1
+                ')' -> if (depth > 0) depth -= 1
+                else -> if (depth == 0 &&
+                    i + kwLen <= input.length &&
+                    input.regionMatches(i, keyword, 0, kwLen, ignoreCase = true)
+                ) {
+                    val beforeOk = i == 0 || input[i - 1].isWhitespace() || input[i - 1] == ')'
+                    val afterOk = i + kwLen == input.length || input[i + kwLen].isWhitespace() || input[i + kwLen] == '('
+                    if (beforeOk && afterOk) {
+                        parts.add(input.substring(start, i).trim())
+                        i += kwLen
+                        start = i
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+        parts.add(input.substring(start).trim())
+        return parts
     }
 }

@@ -13,7 +13,8 @@ package dev.fyre.jetpack.modifiers
  * - CSS colors (`#2563eb`, `#2563ebcc`, `rgb(...)`, `rgba(...)`, `hsl(...)`, `hsla(...)`)
  * - Compose `Color(...)` / `Color.Blue` / `Color.Black.copy(alpha = 0.2f)`
  * - Single & double quoted strings (rejecting interpolation)
- * - Two-way `$binding`, `:slotName`, and `attr(name [type(<t>)][, fallback])`
+ * - Template slots `:slotName`, and strictly one-way `attr(name [type(<t>)][, fallback])`
+ * - Rejects legacy two-way `$`-prefixed binding syntax with `FYRE-MOD-004`
  * - Strict safety budgets: 32 KB max input, 128 max modifiers, 64 max nesting depth, 1,024 max AST nodes.
  */
 object ModifierSyntaxParser {
@@ -47,7 +48,6 @@ object ModifierSyntaxParser {
         class Newline(pos: Int) : Token(pos)
         class Plus(pos: Int) : Token(pos)
         class Minus(pos: Int) : Token(pos)
-        class Dollar(pos: Int) : Token(pos)
         class LessThan(pos: Int) : Token(pos)
         class GreaterThan(pos: Int) : Token(pos)
         class Eof(pos: Int) : Token(pos)
@@ -250,7 +250,9 @@ object ModifierSyntaxParser {
                 }
 
                 ch == '$' -> {
-                    tokens.add(Token.Dollar(i)); i += 1
+                    throw ModifierSyntaxError.DisallowedConstruct(
+                        "Legacy '\$'-prefixed binding syntax is forbidden in modifier syntax; use one-way attr(...) reads.",
+                    )
                 }
 
                 ch == '<' -> {
@@ -348,12 +350,16 @@ object ModifierSyntaxParser {
                         val hexStart = i
                         while (i < n && (isHexDigit(input[i]) || input[i] == '_')) i += 1
                         val hexDigits = input.substring(hexStart, i).replace("_", "")
-                        if (hexDigits.isEmpty()) {
+                        if (hexDigits.isEmpty() || hexDigits.length > 16) {
                             throw ModifierSyntaxError.UnexpectedToken("Invalid hex literal at position $start.")
                         }
                         // Allow optional trailing L suffix on hex longs (e.g., 0xFF2563EBL)
                         if (i < n && (input[i] == 'L' || input[i] == 'l')) i += 1
-                        val parsed = java.lang.Long.parseUnsignedLong(hexDigits, 16)
+                        val parsed = try {
+                            java.lang.Long.parseUnsignedLong(hexDigits, 16)
+                        } catch (_: NumberFormatException) {
+                            throw ModifierSyntaxError.UnexpectedToken("Hex literal overflow at position $start.")
+                        }
                         tokens.add(Token.HexInt(parsed, start))
                     } else {
                         while (i < n && input[i].isDigit()) i += 1
@@ -688,18 +694,6 @@ object ModifierSyntaxParser {
                 is Token.HexColor -> {
                     advance()
                     ModifierExpr.HexColorLit(tok.raw)
-                }
-
-                is Token.Dollar -> {
-                    advance()
-                    val nameTok = peek()
-                    if (nameTok !is Token.Ident) {
-                        throw ModifierSyntaxError.UnexpectedToken(
-                            "Expected binding name after '\$' at position ${nameTok.position}.",
-                        )
-                    }
-                    advance()
-                    ModifierExpr.BindingRef(nameTok.text)
                 }
 
                 is Token.Colon -> {

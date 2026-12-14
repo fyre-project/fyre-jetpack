@@ -32,13 +32,16 @@ object FyreDiagnosticCode {
     const val UNKNOWN_TAG = "FYRE-TAG-001"
     const val TAG_CASING_MISMATCH = "FYRE-TAG-002"
     const val MISSING_TEMPLATE_SLOT = "FYRE-TAG-003"
+    const val RESERVED_TAG = "FYRE-TAG-004"
     const val UNKNOWN_MODIFIER = "FYRE-MOD-001"
     const val INVALID_MODIFIER_ARGS = "FYRE-MOD-002"
     const val MODIFIER_ORDER_VIOLATION = "FYRE-MOD-003"
     const val MODIFIER_SYNTAX_ERROR = "FYRE-MOD-004"
     const val INVALID_ATTRIBUTE = "FYRE-ATTR-001"
     const val FONT_LOAD_FAILURE = "FYRE-FONT-001"
+    const val UNSUPPORTED_FONT_FORMAT = "FYRE-FONT-002"
     const val VIEW_BUILD_ERROR = "FYRE-VIEW-001"
+    const val VIEW_CONSTRAINT_WARNING = "FYRE-VIEW-002"
     const val CONSOLE_ERROR = "FYRE-CONSOLE-001"
     const val BRIDGE_ERROR = "FYRE-BRIDGE-001"
     const val LIFECYCLE_WARNING = "FYRE-LIFECYCLE-001"
@@ -48,6 +51,34 @@ object FyreDiagnosticCode {
     const val NAVIGATION_STACK_DESYNC = "FYRE-NAV-002"
     const val NAVIGATION_FAILURE = "FYRE-NAV-003"
     const val MISSING_ENVIRONMENT = "FYRE-ENV-001"
+    const val DEVTOOLS_ERROR = "FYRE-DEVTOOLS-001"
+
+    /** All 23 canonical `FYRE-*` diagnostic codes defined by `client-spec v1.2.0 §11.1`. */
+    val ALL_CANONICAL_CODES: Set<String> = setOf(
+        UNKNOWN_TAG,
+        TAG_CASING_MISMATCH,
+        MISSING_TEMPLATE_SLOT,
+        RESERVED_TAG,
+        UNKNOWN_MODIFIER,
+        INVALID_MODIFIER_ARGS,
+        MODIFIER_ORDER_VIOLATION,
+        MODIFIER_SYNTAX_ERROR,
+        INVALID_ATTRIBUTE,
+        FONT_LOAD_FAILURE,
+        UNSUPPORTED_FONT_FORMAT,
+        VIEW_BUILD_ERROR,
+        VIEW_CONSTRAINT_WARNING,
+        CONSOLE_ERROR,
+        BRIDGE_ERROR,
+        LIFECYCLE_WARNING,
+        INVALID_EVENT_PAYLOAD,
+        EVENT_DISPATCH_DROPPED,
+        NAVIGATION_MODAL_STALL,
+        NAVIGATION_STACK_DESYNC,
+        NAVIGATION_FAILURE,
+        MISSING_ENVIRONMENT,
+        DEVTOOLS_ERROR,
+    )
 }
 
 /** Structured diagnostic record surfaced to logs, DevTools, and debug overlays. */
@@ -75,6 +106,7 @@ fun interface FyreDiagnosticsListener {
 object FyreDiagnostics {
     private const val LOG_TAG = "FyreCompose"
     private const val MAX_RING_SIZE = 256
+    private const val MAX_DEDUP_KEYS = 1_024
     private const val DEDUP_WINDOW_MS = 2_000L
 
     private val idGenerator = AtomicLong(0L)
@@ -128,9 +160,13 @@ object FyreDiagnostics {
                 false
             } else {
                 dedupTimestamps[key] = now
-                if (dedupTimestamps.size > MAX_RING_SIZE * 2) {
+                if (dedupTimestamps.size > MAX_DEDUP_KEYS) {
                     val cutoff = now - DEDUP_WINDOW_MS
                     dedupTimestamps.entries.removeIf { it.value < cutoff }
+                    while (dedupTimestamps.size > MAX_DEDUP_KEYS) {
+                        val oldest = dedupTimestamps.entries.minByOrNull { it.value }?.key ?: break
+                        dedupTimestamps.remove(oldest)
+                    }
                 }
                 if (ring.size >= MAX_RING_SIZE) {
                     ring.removeFirst()
@@ -380,6 +416,62 @@ object FyreDiagnostics {
         nodeID = nodeID,
     )
 
+    fun reservedTag(tagName: String): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.ERROR,
+        category = FyreDiagnosticCategory.TAG,
+        code = FyreDiagnosticCode.RESERVED_TAG,
+        message = "Cannot register reserved lowercase VML envelope tag <$tagName>.",
+        hint = "Use a PascalCase custom element tag name (e.g., <Link>, <Title>, <Template>).",
+        tagName = tagName,
+    )
+
+    fun unsupportedFontFormat(
+        family: String,
+        format: String,
+        hint: String? = "Serve raw SFNT (.ttf, .otf, or .ttc) bytes or decode WOFF/WOFF2 in Crane.",
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.WARNING,
+        category = FyreDiagnosticCategory.FONT,
+        code = FyreDiagnosticCode.UNSUPPORTED_FONT_FORMAT,
+        message = "Unsupported font container '$format' for font '$family'.",
+        hint = hint,
+    )
+
+    fun viewConstraintWarning(
+        detail: String,
+        tagName: String? = null,
+        nodeID: FyreNodeID? = null,
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.WARNING,
+        category = FyreDiagnosticCategory.VIEW,
+        code = FyreDiagnosticCode.VIEW_CONSTRAINT_WARNING,
+        message = "View structural constraint exceeded: $detail",
+        tagName = tagName,
+        nodeID = nodeID,
+    )
+
+    fun devToolsError(detail: String, hint: String? = null): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.WARNING,
+        category = FyreDiagnosticCategory.BRIDGE,
+        code = FyreDiagnosticCode.DEVTOOLS_ERROR,
+        message = "DevTools error: $detail",
+        hint = hint,
+    )
+
+    fun bridgeError(
+        detail: String,
+        hint: String? = null,
+        nodeID: FyreNodeID? = null,
+    ): FyreDebugDiagnostic = emit(
+        severity = FyreDiagnosticSeverity.ERROR,
+        category = FyreDiagnosticCategory.BRIDGE,
+        code = FyreDiagnosticCode.BRIDGE_ERROR,
+        message = detail,
+        hint = hint,
+        nodeID = nodeID,
+    )
+
+    @JvmStatic
     private fun logToAndroid(entry: FyreDebugDiagnostic) {
         val text = buildString {
             append('[').append(entry.code).append("] ")

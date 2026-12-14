@@ -3,6 +3,7 @@ package dev.fyre.bridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
+import java.lang.ref.Reference
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -38,46 +39,55 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
         }
 
         private fun maxNodeIDInSubtree(root: FyreSubtreeNode): FyreNodeID {
-            var maxID = 0L
+            var maxID = 0UL
             val stack = ArrayDeque<FyreSubtreeNode>()
             stack.addLast(root)
             while (stack.isNotEmpty()) {
                 val node = stack.removeLast()
-                if (node.id > maxID) maxID = node.id
+                val uid = node.id.toULong()
+                if (uid > maxID) maxID = uid
                 for (child in node.children) stack.addLast(child)
             }
-            return maxID
+            return maxID.toLong()
         }
 
         private fun maxNodeIDInCommit(commit: RenderCommit): FyreNodeID {
-            var maxID = 0L
+            var maxID = 0UL
+            fun observe(id: Long) {
+                val uid = id.toULong()
+                if (uid > maxID) maxID = uid
+            }
             for (op in commit.ops) {
                 when (op) {
-                    is RenderOp.ResetDocument -> {
-                        val m = maxNodeIDInSubtree(op.root)
-                        if (m > maxID) maxID = m
-                    }
-
+                    is RenderOp.ResetDocument -> observe(maxNodeIDInSubtree(op.root))
                     is RenderOp.InsertSubtree -> {
-                        if (op.parentID > maxID) maxID = op.parentID
-                        val m = maxNodeIDInSubtree(op.node)
-                        if (m > maxID) maxID = m
+                        observe(op.parentID)
+                        observe(maxNodeIDInSubtree(op.node))
                     }
 
-                    is RenderOp.RemoveNode -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.SetAttribute -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.RemoveAttribute -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.SetText -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.SetControlState -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.SetFocus -> op.nodeID?.let { if (it > maxID) maxID = it }
-                    is RenderOp.SetInteractionStates -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.ScrollTo -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.ScrollIntoView -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.SetResolvedStyles -> if (op.nodeID > maxID) maxID = op.nodeID
-                    is RenderOp.SetInternedStyles -> if (op.nodeID > maxID) maxID = op.nodeID
+                    is RenderOp.RemoveNode -> observe(op.nodeID)
+                    is RenderOp.SetAttribute -> observe(op.nodeID)
+                    is RenderOp.RemoveAttribute -> observe(op.nodeID)
+                    is RenderOp.SetText -> observe(op.nodeID)
+                    is RenderOp.SetControlState -> observe(op.nodeID)
+                    is RenderOp.SetFocus -> op.nodeID?.let(::observe)
+                    is RenderOp.SetInteractionStates -> observe(op.nodeID)
+                    is RenderOp.ScrollTo -> observe(op.nodeID)
+                    is RenderOp.ScrollIntoView -> observe(op.nodeID)
+                    is RenderOp.SetResolvedStyles -> observe(op.nodeID)
+                    is RenderOp.SetInternedStyles -> observe(op.nodeID)
                 }
             }
-            return maxID
+            return maxID.toLong()
+        }
+
+        private fun clearNativeCallbacks(nativeHandle: Long) {
+            NativeCraneMock.nativeHostSetDelegate(nativeHandle, null)
+            NativeCraneMock.nativeHostSetInputHook(nativeHandle, null)
+            NativeCraneMock.nativeHostSetDialogHook(nativeHandle, null)
+            NativeCraneMock.nativeHostSetProfileHook(nativeHandle, null)
+            NativeCraneMock.nativeHostSetCapabilityHook(nativeHandle, null)
+            NativeCraneMock.nativeHostSetNativeFunctionHook(nativeHandle, null)
         }
 
         private fun destroyAction(
@@ -87,6 +97,7 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
             rwLock.write {
                 val nativeHandle = ref.getAndSet(0L)
                 if (nativeHandle != 0L) {
+                    clearNativeCallbacks(nativeHandle)
                     NativeCraneMock.nativeHostDestroy(nativeHandle)
                 }
             }
@@ -111,6 +122,23 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
         var nativeFunctionHook: ((FyreTabID, FyreNodeID, String, ByteArray) -> ByteArray?)? = null
         val pendingLoadHint = ThreadLocal<FyrePresentationHint?>()
         var hostWeakRef: WeakReference<LocalVMLMockHost> = WeakReference(null)
+        val routeLifecycleTemplates = HashMap<String, List<FyreEnvelopeLifecycleTemplate>>()
+        val lastDynamicLifecycleTemplates = HashMap<String, List<FyreEnvelopeLifecycleTemplate>>()
+    }
+
+    private fun extractLifecycleTemplatesIfPresent(vml: String): List<FyreEnvelopeLifecycleTemplate> {
+        if (!vml.contains("template=")) return emptyList()
+        return runCatching { LocalVMLParser.parseEnvelope(vml).lifecycleTemplates }.getOrDefault(emptyList())
+    }
+
+    private fun normalizeRouteKey(rawUrlOrPath: String): String {
+        val trimmed = rawUrlOrPath.trim()
+        if (trimmed.isEmpty()) return "/"
+        return runCatching {
+            val uri = java.net.URI(trimmed)
+            val p = uri.path
+            if (p.isNullOrEmpty()) "/" else p
+        }.getOrDefault(trimmed)
     }
 
     private val state = CallbackState()
@@ -164,6 +192,19 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
                         decoded.copy(presentationHint = overrideHint)
                     } else {
                         decoded
+                    }
+                    val navTemplates = shared.lock.withLock {
+                        val pathKey = runCatching {
+                            val p = java.net.URI(event.url).path
+                            if (p.isNullOrEmpty()) "/" else p
+                        }.getOrDefault(event.url)
+                        shared.lastDynamicLifecycleTemplates[event.url]
+                            ?: shared.lastDynamicLifecycleTemplates[pathKey]
+                            ?: shared.routeLifecycleTemplates[event.url]
+                            ?: shared.routeLifecycleTemplates[pathKey]
+                    }
+                    if (!navTemplates.isNullOrEmpty()) {
+                        currentDelegate.hostDidExtractLifecycleTemplates(event.tabID, event.url, navTemplates)
                     }
                     currentDelegate.hostDidEmitNavigation(event)
                 }
@@ -269,13 +310,17 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
         attachHooks(h)
     }
 
-    private inline fun <T> withNativeHandle(default: T, block: (Long) -> T): T =
+    private inline fun <T> withNativeHandle(default: T, block: (Long) -> T): T = try {
         lifecycleLock.read {
             val h = handleRef.get()
             if (h == 0L) default else block(h)
         }
+    } finally {
+        Reference.reachabilityFence(this)
+    }
 
     private fun attachHooks(h: Long) {
+        NativeCraneMock.nativeHostSetDelegate(h, eventCallback)
         NativeCraneMock.nativeHostSetInputHook(h, inputHookCallback)
         NativeCraneMock.nativeHostSetDialogHook(h, dialogHookCallback)
         NativeCraneMock.nativeHostSetProfileHook(h, profileHookCallback)
@@ -298,8 +343,12 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
         withNativeHandle(null) { h -> querySummaryLocked(h) }
 
     override fun close() {
-        lifecycleLock.write {
-            cleanable.clean()
+        try {
+            lifecycleLock.write {
+                cleanable.clean()
+            }
+        } finally {
+            Reference.reachabilityFence(this)
         }
     }
 
@@ -307,6 +356,16 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
 
     /** Registers static VML content for [pathOrURL] (e.g. `"/home"` or a full URL string). */
     fun registerRoute(pathOrURL: String, vml: String) {
+        val templates = extractLifecycleTemplatesIfPresent(vml)
+        lock.withLock {
+            if (templates.isNotEmpty()) {
+                state.routeLifecycleTemplates[pathOrURL] = templates
+                state.routeLifecycleTemplates[normalizeRouteKey(pathOrURL)] = templates
+            } else {
+                state.routeLifecycleTemplates.remove(pathOrURL)
+                state.routeLifecycleTemplates.remove(normalizeRouteKey(pathOrURL))
+            }
+        }
         withNativeHandle(Unit) { h ->
             NativeCraneMock.nativeHostRegisterRoute(h, pathOrURL, vml.toByteArray(Charsets.UTF_8), false)
         }
@@ -319,7 +378,15 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
     ) {
         val cb = NativeDynamicRouteCallback { url, acceptHeader, parsedProfileWire ->
             val profile = FyreClientProfile.fromWireProfile(CraneWireCodec.decodeClientProfile(parsedProfileWire))
-            handler(url, profile, acceptHeader).toByteArray(Charsets.UTF_8)
+            val generated = handler(url, profile, acceptHeader)
+            val templates = extractLifecycleTemplatesIfPresent(generated)
+            if (templates.isNotEmpty()) {
+                lock.withLock {
+                    state.lastDynamicLifecycleTemplates[url] = templates
+                    state.lastDynamicLifecycleTemplates[normalizeRouteKey(url)] = templates
+                }
+            }
+            generated.toByteArray(Charsets.UTF_8)
         }
         withNativeHandle(Unit) { h ->
             NativeCraneMock.nativeHostRegisterDynamicRoute(h, pathOrURL, cb, false)
@@ -333,6 +400,16 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
 
     /** Registers static VML content served even while [isSimulatedOffline] is `true`. */
     fun registerOfflineCachedRoute(pathOrURL: String, vml: String) {
+        val templates = extractLifecycleTemplatesIfPresent(vml)
+        lock.withLock {
+            if (templates.isNotEmpty()) {
+                state.routeLifecycleTemplates[pathOrURL] = templates
+                state.routeLifecycleTemplates[normalizeRouteKey(pathOrURL)] = templates
+            } else {
+                state.routeLifecycleTemplates.remove(pathOrURL)
+                state.routeLifecycleTemplates.remove(normalizeRouteKey(pathOrURL))
+            }
+        }
         withNativeHandle(Unit) { h ->
             NativeCraneMock.nativeHostRegisterRoute(h, pathOrURL, vml.toByteArray(Charsets.UTF_8), true)
         }
@@ -345,7 +422,15 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
     ) {
         val cb = NativeDynamicRouteCallback { url, acceptHeader, parsedProfileWire ->
             val profile = FyreClientProfile.fromWireProfile(CraneWireCodec.decodeClientProfile(parsedProfileWire))
-            handler(url, profile, acceptHeader).toByteArray(Charsets.UTF_8)
+            val generated = handler(url, profile, acceptHeader)
+            val templates = extractLifecycleTemplatesIfPresent(generated)
+            if (templates.isNotEmpty()) {
+                lock.withLock {
+                    state.lastDynamicLifecycleTemplates[url] = templates
+                    state.lastDynamicLifecycleTemplates[normalizeRouteKey(url)] = templates
+                }
+            }
+            generated.toByteArray(Charsets.UTF_8)
         }
         withNativeHandle(Unit) { h ->
             NativeCraneMock.nativeHostRegisterDynamicRoute(h, pathOrURL, cb, true)
@@ -502,10 +587,18 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
             null
         }
 
+        val loadedTemplates = extractLifecycleTemplatesIfPresent(vml)
+        if (loadedTemplates.isNotEmpty() && !url.isNullOrBlank()) {
+            lock.withLock {
+                state.lastDynamicLifecycleTemplates[url] = loadedTemplates
+                state.lastDynamicLifecycleTemplates[normalizeRouteKey(url)] = loadedTemplates
+            }
+        }
+        val hintWire = CraneWireCodec.presentationHintToWire(presentationHint)
         val previousHint = state.pendingLoadHint.get()
         state.pendingLoadHint.set(presentationHint)
         val commitBytes = try {
-            NativeCraneMock.nativeHostLoadVml(h, tabID, url, vml.toByteArray(Charsets.UTF_8))
+            NativeCraneMock.nativeHostLoadVmlEx(h, tabID, url, vml.toByteArray(Charsets.UTF_8), hintWire)
         } finally {
             state.pendingLoadHint.set(previousHint)
         }
@@ -560,17 +653,23 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
         }
     }
 
-    /** Reserves [count] unique positive [FyreNodeID]s from [tabID]'s monotonic cursor. */
+    /** Reserves [count] unique non-zero [FyreNodeID]s from [tabID]'s monotonic native cursor. */
     fun allocateNodeIDs(count: Long = 1L, tabID: FyreTabID): FyreNodeID? {
         if (count <= 0L) return null
+        val isOpen = lock.withLock { !state.shutDown && tabID in state.openTabs }
+        if (!isOpen) return null
+        val nativeBase = withNativeHandle(0L) { h ->
+            NativeCraneMock.nativeHostAllocateNodeIds(h, tabID, count)
+        }
+        if (nativeBase != 0L) return nativeBase
         val treeMaxID = nodeSnapshot(tabID)?.let { maxNodeIDInSubtree(it) } ?: 0L
         return lock.withLock {
             if (state.shutDown || tabID !in state.openTabs) {
                 null
             } else {
                 var cursor = state.nextNodeIDCursorByTab[tabID] ?: 1L
-                val minNext = if (treeMaxID >= Long.MAX_VALUE) 1L else treeMaxID + 1L
-                if (minNext > cursor) cursor = minNext
+                val minNext = if (treeMaxID == -1L) 1L else treeMaxID + 1L
+                if (java.lang.Long.compareUnsigned(minNext, cursor) > 0) cursor = minNext
                 val (base, next) = reserveNodeIDRange(cursor, count)
                 state.nextNodeIDCursorByTab[tabID] = next
                 base
@@ -625,24 +724,29 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
     }
 
     override suspend fun shutdown() {
-        lifecycleLock.write {
-            val h = handleRef.get()
-            if (h == 0L) return
-            val dialogsCount = querySummaryLocked(h)?.recordedDialogsCount ?: 0
-            lock.withLock {
-                state.shutDown = true
-                state.openTabs.clear()
-                state.nextNodeIDCursorByTab.clear()
-                state.inputHandlers.clear()
-                state.dialogResponseHandlers.clear()
-                state.clientProfileHandlers.clear()
-                geometries.clear()
-                historyFloorByTab.clear()
-                capabilities.clear()
-                activeDialectCapabilities = null
-                dialogResponseBaseline = dialogsCount
+        try {
+            lifecycleLock.write {
+                val h = handleRef.get()
+                if (h == 0L) return
+                val dialogsCount = querySummaryLocked(h)?.recordedDialogsCount ?: 0
+                lock.withLock {
+                    state.shutDown = true
+                    state.openTabs.clear()
+                    state.nextNodeIDCursorByTab.clear()
+                    state.inputHandlers.clear()
+                    state.dialogResponseHandlers.clear()
+                    state.clientProfileHandlers.clear()
+                    geometries.clear()
+                    historyFloorByTab.clear()
+                    capabilities.clear()
+                    activeDialectCapabilities = null
+                    dialogResponseBaseline = dialogsCount
+                }
+                clearNativeCallbacks(h)
+                NativeCraneMock.nativeHostShutdown(h)
             }
-            NativeCraneMock.nativeHostShutdown(h)
+        } finally {
+            Reference.reachabilityFence(this)
         }
     }
 
@@ -721,15 +825,16 @@ class LocalVMLMockHost : FyreEngineHost, Closeable {
 
     override suspend fun goHistory(tabID: FyreTabID, delta: Int) {
         if (delta == 0) return
+        val clampedDelta = delta.coerceIn(-1_024, 1_024)
         withNativeHandle(Unit) { h ->
-            if (delta < 0) {
+            if (clampedDelta < 0) {
                 val floor = lock.withLock { historyFloorByTab[tabID] ?: 0 }
                 if (floor > 0) {
                     val hist = queryTabHistory(h, tabID) ?: return@withNativeHandle
-                    if (hist.currentIndex + delta < floor) return@withNativeHandle
+                    if (hist.currentIndex + clampedDelta < floor) return@withNativeHandle
                 }
             }
-            NativeCraneMock.nativeHostGoHistory(h, tabID, delta.toLong())
+            NativeCraneMock.nativeHostGoHistory(h, tabID, clampedDelta.toLong())
         }
     }
 

@@ -971,8 +971,8 @@ class ShowcaseFixturesTests {
             assertNotNull("Expected active Wear /device-native session", wearSession)
             val wearAccept = findNodeByID(wearSession!!.store.rootNode!!, "dn-accept-header")!!.textContent
             assertTrue(
-                "Expected initial Wear /device-native Accept to negotiate target=wearos & color-scheme=dark, got: $wearAccept",
-                wearAccept.contains("target=wearos") && wearAccept.contains("color-scheme=dark"),
+                "Expected initial Wear /device-native Accept to negotiate target=wear-os & color-scheme=dark, got: $wearAccept",
+                wearAccept.contains("target=wear-os") && wearAccept.contains("color-scheme=dark"),
             )
             composeRule.onNodeWithText("Glanceable Wrist Card").assertExists()
         } finally {

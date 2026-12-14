@@ -185,7 +185,11 @@ sealed class RenderOp {
     data class SetAttribute(val nodeID: FyreNodeID, val name: String, val value: String) : RenderOp()
     data class RemoveAttribute(val nodeID: FyreNodeID, val name: String) : RenderOp()
     data class SetText(val nodeID: FyreNodeID, val text: String) : RenderOp()
-    data class SetControlState(val nodeID: FyreNodeID, val state: FyreControlState) : RenderOp()
+    data class SetControlState(
+        val nodeID: FyreNodeID,
+        val state: FyreControlState,
+        val acknowledgedEditRevision: ULong = 0UL,
+    ) : RenderOp()
     data class SetFocus(val nodeID: FyreNodeID?) : RenderOp()
     data class SetInteractionStates(val nodeID: FyreNodeID, val states: FyreInteractionStates) : RenderOp()
     data class ScrollTo(
@@ -289,6 +293,7 @@ value class FyreKeyModifiers(val rawValue: Int) {
         val CONTROL = FyreKeyModifiers(1 shl 1)
         val ALT = FyreKeyModifiers(1 shl 2)
         val META = FyreKeyModifiers(1 shl 3)
+        val REPEAT = FyreKeyModifiers(1 shl 4)
     }
 }
 
@@ -297,12 +302,23 @@ enum class FyreIMEPhase(val wireValue: String) {
     START("start"),
     UPDATE("update"),
     END("end"),
+    CANCEL("cancel"),
 }
 
-/** User interaction or mutation event dispatched from the UI layer to a [FyreEngineHost]. */
+/**
+ * Strictly unidirectional user interaction event dispatched from the UI layer to a [FyreEngineHost].
+ *
+ * Wire tags are strictly `0..6` (`client-spec v1.2.0` §4.2); two-way client-side DOM attribute
+ * mutations are forbidden.
+ */
 sealed class FyreInputEvent {
     data class Activate(val nodeID: FyreNodeID) : FyreInputEvent()
-    data class EditControl(val nodeID: FyreNodeID, val state: FyreControlState) : FyreInputEvent()
+    data class EditControl(
+        val nodeID: FyreNodeID,
+        val state: FyreControlState,
+        val editRevision: ULong = 0UL,
+    ) : FyreInputEvent()
+
     data class Key(
         val nodeID: FyreNodeID?,
         val key: String,
@@ -317,14 +333,6 @@ sealed class FyreInputEvent {
     data class CustomEvent(
         val nodeID: FyreNodeID,
         val name: String,
-        val detailJSON: String? = null,
-    ) : FyreInputEvent()
-
-    data class AttributeMutation(
-        val nodeID: FyreNodeID,
-        val name: String,
-        val value: String?,
-        val eventName: String = "change",
         val detailJSON: String? = null,
     ) : FyreInputEvent()
 }
@@ -351,13 +359,16 @@ data class FyreViewportMetrics(
     val refreshRateHz: Double = 60.0,
 )
 
-/** Safe-area, keyboard insets, and preferred text scale exposed as CSS `env(...)` variables. */
+/**
+ * Physical CSS Environment Variables Level 1 safe-area insets (clockwise TRBL, RTL-safe)
+ * and software keyboard height synchronized over `FYRE_WIRE_V1` (`client-spec v1.2.0` §4.2).
+ */
 data class FyreCSSEnv(
     val safeAreaTop: Double = 0.0,
+    val safeAreaRight: Double = 0.0,
     val safeAreaBottom: Double = 0.0,
-    val safeAreaLeading: Double = 0.0,
-    val safeAreaTrailing: Double = 0.0,
-    val keyboardInsetBottom: Double = 0.0,
+    val safeAreaLeft: Double = 0.0,
+    val keyboardHeight: Double = 0.0,
     val preferredTextScale: Double = 1.0,
 )
 
@@ -447,17 +458,20 @@ data class FyreFontFacePayload(
     val descriptor: FyreFontFaceDescriptor,
     val data: ByteArray? = null,
     val fileExtension: String? = null,
+    val nodeID: FyreNodeID = 0L,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is FyreFontFacePayload) return false
-        return descriptor == other.descriptor &&
+        return nodeID == other.nodeID &&
+            descriptor == other.descriptor &&
             fileExtension == other.fileExtension &&
             ((data == null && other.data == null) || (data != null && other.data != null && data.contentEquals(other.data)))
     }
 
     override fun hashCode(): Int {
-        var result = descriptor.hashCode()
+        var result = nodeID.hashCode()
+        result = 31 * result + descriptor.hashCode()
         result = 31 * result + (data?.contentHashCode() ?: 0)
         result = 31 * result + (fileExtension?.hashCode() ?: 0)
         return result
@@ -493,6 +507,33 @@ enum class FyreLifecyclePresentation(val wireValue: String) {
         }
     }
 }
+
+data class FyreEnvelopeStylesheetLink(
+    val href: String,
+    val mediaType: String? = null,
+    val mediaQuery: String? = null,
+)
+
+data class FyreEnvelopeInlineStyle(
+    val mediaType: String? = null,
+    val body: String,
+)
+
+data class FyreEnvelopeLifecycleTemplate(
+    val kind: FyreLifecycleTemplateKind,
+    val presentation: FyreLifecyclePresentation,
+    val root: FyreSubtreeNode,
+)
+
+data class FyreEnvelopeResult(
+    val root: FyreSubtreeNode,
+    val title: String? = null,
+    val stylesheetLinks: List<FyreEnvelopeStylesheetLink> = emptyList(),
+    val inlineStyles: List<FyreEnvelopeInlineStyle> = emptyList(),
+    val fontFaces: List<FyreFontFacePayload> = emptyList(),
+    val lifecycleTemplates: List<FyreEnvelopeLifecycleTemplate> = emptyList(),
+    val nextNodeID: FyreNodeID = 1L,
+)
 
 data class FyreNavigationFailure(
     val url: String,

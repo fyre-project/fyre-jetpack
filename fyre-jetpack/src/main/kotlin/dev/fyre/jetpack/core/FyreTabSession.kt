@@ -127,6 +127,7 @@ class FyreTabSession(
     private var preResetEntryKey: String? = null
     private var layoutNotifyJob: Job? = null
     private val dispatchedHeadFontFaceKeys = HashSet<String>()
+    private var pendingRestoredScrollOffsets: Map<String, FyreSavedScrollOffset> = emptyMap()
 
     private val diagnosticsListener = FyreDiagnosticsListener { entry ->
         engine.dispatchOnMain {
@@ -147,6 +148,14 @@ class FyreTabSession(
         layoutNotifyJob?.cancel()
         layoutNotifyJob = null
         dispatchedHeadFontFaceKeys.clear()
+        pendingRestoredScrollOffsets = emptyMap()
+        val dialogsToDismiss = pendingDialogs
+        if (dialogsToDismiss.isNotEmpty()) {
+            pendingDialogs = emptyList()
+            for (req in dialogsToDismiss) {
+                launchHostCall { engine.host.respondToDialog(req.id, FyreDialogResponse.Dismissed) }
+            }
+        }
         FyreDiagnostics.removeListener(diagnosticsListener)
         geometry.close()
     }
@@ -165,10 +174,26 @@ class FyreTabSession(
     // ============================================================
 
     fun navigate(url: String) {
-        currentURL = url
+        val safeUrl = SafeAttributes.sanitizeUrl(
+            raw = url,
+            context = FyreUrlContext.NAVIGATION,
+            emitDiagnostic = true,
+            attributeName = "url",
+        )
+        if (safeUrl == null) {
+            FyreDiagnostics.emit(
+                severity = FyreDiagnosticSeverity.WARNING,
+                category = FyreDiagnosticCategory.NAVIGATION,
+                code = FyreDiagnosticCode.NAVIGATION_FAILURE,
+                message = "Rejected unsafe navigation URL '$url'.",
+                hint = "Only http://, https://, relative paths, and registered app custom schemes without traversal or control characters are permitted.",
+            )
+            return
+        }
+        currentURL = safeUrl
         lastNavigationFailure = null
         connectionState = FyreConnectionState.Connecting
-        launchHostCall { engine.host.navigate(tabID, url) }
+        launchHostCall { engine.host.navigate(tabID, safeUrl) }
     }
 
     fun reload() {
@@ -217,11 +242,12 @@ class FyreTabSession(
     fun captureRestorableState(): FyreRestorableSessionState? =
         FyreRestorableSessionState.capture(this)
 
-    /** Restores a previously captured [FyreRestorableSessionState] by navigating to its URL. */
+    /** Restores a previously captured [FyreRestorableSessionState] by navigating to its URL and scheduling scroll restoration. */
     fun restoreState(state: FyreRestorableSessionState) {
-        if (FyreRestorableSessionState.extractAndValidateScheme(state.currentURL) == null) return
+        val safeUrl = SafeAttributes.sanitizeUrl(state.currentURL, FyreUrlContext.NAVIGATION) ?: return
         state.title?.let { currentTitle = it }
-        navigate(state.currentURL)
+        pendingRestoredScrollOffsets = state.scrollOffsets
+        navigate(safeUrl)
     }
 
     /**
@@ -282,9 +308,12 @@ class FyreTabSession(
             )
             return
         }
-        node.recordOutboundEdit(state)
+        val editRev = node.recordOutboundEdit(state)
         launchHostCall {
-            engine.host.dispatchInput(tabID, FyreInputEvent.EditControl(node.id, state))
+            engine.host.dispatchInput(
+                tabID,
+                FyreInputEvent.EditControl(nodeID = node.id, state = state, editRevision = editRev),
+            )
         }
     }
 
@@ -386,64 +415,6 @@ class FyreTabSession(
         launchHostCall {
             engine.host.dispatchInput(tabID, FyreInputEvent.Focus(node?.id))
         }
-    }
-
-    fun dispatchAttributeMutation(
-        node: FyreNode,
-        name: String,
-        value: String?,
-        eventName: String = "change",
-        detailJSON: String? = null,
-    ) {
-        if (detailJSON != null && !isValidJsonPayload(detailJSON)) {
-            FyreDiagnostics.invalidEventPayload(
-                eventName = eventName,
-                detail = "malformed JSON string in attribute mutation",
-                tagName = node.tagName.ifEmpty { null },
-                nodeID = node.id,
-            )
-            return
-        }
-        if (value == null) node.removeAttribute(name) else node.setAttribute(name, value)
-        launchHostCall {
-            engine.host.dispatchInput(
-                tabID,
-                FyreInputEvent.AttributeMutation(
-                    nodeID = node.id,
-                    name = name,
-                    value = value,
-                    eventName = eventName,
-                    detailJSON = detailJSON,
-                ),
-            )
-        }
-    }
-
-    /**
-     * Applies a `$binding` mutation locally on [node] and dispatches an atomic
-     * [FyreInputEvent.AttributeMutation] back to the host.
-     */
-    fun applyLocalBindingMutation(
-        node: FyreNode,
-        bindingName: String,
-        value: String?,
-        eventName: String = "change",
-        detailJSON: String? = null,
-    ) {
-        val cleanName = bindingName.trim().removePrefix("$")
-        if (cleanName.isEmpty()) return
-        for (peer in store.nodesReferencingBinding(cleanName)) {
-            if (peer.id != node.id) {
-                if (value == null) peer.removeAttribute(cleanName) else peer.setAttribute(cleanName, value)
-            }
-        }
-        dispatchAttributeMutation(
-            node = node,
-            name = cleanName,
-            value = value,
-            eventName = eventName,
-            detailJSON = detailJSON,
-        )
     }
 
     fun respondToDialog(response: FyreDialogResponse) {
@@ -562,6 +533,26 @@ class FyreTabSession(
                 ) {
                     lastNavigationFailure = null
                     connectionState = FyreConnectionState.Connected
+                }
+                if (pendingRestoredScrollOffsets.isNotEmpty()) {
+                    val toRestore = pendingRestoredScrollOffsets
+                    pendingRestoredScrollOffsets = emptyMap()
+                    for ((key, offset) in toRestore) {
+                        val target = if (key.startsWith("node:")) {
+                            key.removePrefix("node:").toLongOrNull()?.let { store.node(it) }
+                        } else {
+                            store.nodeByExplicitID(key)
+                        }
+                        if (target != null) {
+                            geometry.updateScrollMetrics(
+                                nodeID = target.id,
+                                metrics = dev.fyre.bridge.FyreScrollMetrics(
+                                    scrollX = offset.sanitizedX,
+                                    scrollY = offset.sanitizedY,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -35,7 +35,9 @@ class DefaultFyreFontFetcher : FyreFontResourceFetcher {
         var redirectsRemaining = MAX_REDIRECTS
 
         while (true) {
-            val currentUri = URI(currentUrl)
+            val safeUrl = SafeAttributes.sanitizeUrl(currentUrl, FyreUrlContext.FONT)
+                ?: throw IllegalArgumentException("Rejected unsafe font URL: $currentUrl")
+            val currentUri = URI(safeUrl)
             val scheme = currentUri.scheme?.lowercase()
             if (scheme != "http" && scheme != "https") {
                 throw IllegalArgumentException("Unsupported font URL scheme: $scheme")
@@ -338,6 +340,23 @@ class FyreFontRegistry(
         expectedGeneration: Long? = null,
     ): Boolean {
         val url = descriptor.sourceURL ?: return false
+        if (url.startsWith("data:", ignoreCase = true)) {
+            val inlineBytes = decodeDataFontUri(url)
+            if (inlineBytes == null || inlineBytes.isEmpty()) {
+                FyreDiagnostics.fontLoadFailure(
+                    family = descriptor.family,
+                    detail = "Invalid or empty data:font URI.",
+                )
+                return false
+            }
+            return loadFromBytes(
+                descriptor = descriptor,
+                data = inlineBytes,
+                fileExtension = null,
+                cacheKeyOverride = url,
+                expectedGeneration = expectedGeneration,
+            )
+        }
         val ext = inferExtension(url, null)
         val cacheFile = cacheFileForKey(url, ext)
 
@@ -406,7 +425,16 @@ class FyreFontRegistry(
             )
             return false
         }
-        val ext = sanitizeExtension(fileExtension) ?: inferExtension(descriptor.sourceURL, null)
+        detectUnsupportedWebFontFormat(data)?.let { unsupported ->
+            FyreDiagnostics.unsupportedFontFormat(
+                family = descriptor.family,
+                format = unsupported,
+            )
+            return false
+        }
+        val ext = inferExtensionFromMagicBytes(data)
+            ?: SafeAttributes.sanitizeFontExtension(fileExtension)?.takeIf { it != "woff2" }
+            ?: inferExtension(descriptor.sourceURL, null)
         val key = cacheKeyOverride ?: sha256Hex(data)
         val targetFile = cacheFileForKey(key, ext)
 
@@ -433,6 +461,7 @@ class FyreFontRegistry(
                 }
                 return false
             }
+            pruneDiskCacheIfNeeded()
             registerFile(descriptor, targetFile)
         } catch (e: Exception) {
             FyreDiagnostics.fontLoadFailure(
@@ -519,15 +548,71 @@ class FyreFontRegistry(
         raw.trim().trim('"', '\'').trim().lowercase()
 
     private fun resolveURL(rawURL: String?, baseURL: String?): String? {
-        val trimmed = rawURL?.trim() ?: return null
-        if (trimmed.isEmpty()) return null
-        if (baseURL.isNullOrBlank()) return trimmed
-        return runCatching { URI(baseURL).resolve(trimmed).toString() }.getOrDefault(trimmed)
+        val sanitizedInput = SafeAttributes.sanitizeUrl(
+            raw = rawURL,
+            context = FyreUrlContext.FONT,
+            emitDiagnostic = rawURL != null,
+            attributeName = "src",
+        ) ?: return null
+        if (baseURL.isNullOrBlank() || sanitizedInput.startsWith("data:", ignoreCase = true)) {
+            return sanitizedInput
+        }
+        val resolved = runCatching { URI(baseURL).resolve(sanitizedInput).toString() }.getOrNull() ?: return null
+        return SafeAttributes.sanitizeUrl(
+            raw = resolved,
+            context = FyreUrlContext.FONT,
+            emitDiagnostic = true,
+            attributeName = "src",
+        )
     }
 
-    private fun sanitizeExtension(ext: String?): String? {
-        val cleaned = ext?.trim()?.trimStart('.')?.lowercase() ?: return null
-        return if (cleaned in setOf("ttf", "otf", "ttc")) cleaned else null
+    private fun decodeDataFontUri(dataUri: String): ByteArray? {
+        val commaIdx = dataUri.indexOf(',')
+        if (commaIdx <= 0) return null
+        val header = dataUri.substring(0, commaIdx).lowercase()
+        val body = dataUri.substring(commaIdx + 1)
+        if (!header.endsWith(";base64")) return null
+        if (body.length > (MAX_FONT_BYTES * 4) / 3 + 16) return null
+        return runCatching { java.util.Base64.getDecoder().decode(body) }.getOrNull()
+    }
+
+    private fun detectUnsupportedWebFontFormat(bytes: ByteArray): String? {
+        if (bytes.size < 4) return null
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        if (b0 == 'w'.code && b1 == 'O'.code && b2 == 'F'.code && b3 == 'F'.code) return "WOFF"
+        if (b0 == 'w'.code && b1 == 'O'.code && b2 == 'F'.code && b3 == '2'.code) return "WOFF2"
+        return null
+    }
+
+    private fun inferExtensionFromMagicBytes(bytes: ByteArray): String? {
+        if (bytes.size < 4) return null
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        return when {
+            b0 == 0x00 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00 -> "ttf"
+            b0 == 't'.code && b1 == 'r'.code && b2 == 'u'.code && b3 == 'e'.code -> "ttf"
+            b0 == 'O'.code && b1 == 'T'.code && b2 == 'T'.code && b3 == 'O'.code -> "otf"
+            b0 == 't'.code && b1 == 't'.code && b2 == 'c'.code && b3 == 'f'.code -> "ttc"
+            else -> null
+        }
+    }
+
+    private fun pruneDiskCacheIfNeeded() {
+        val files = resolvedCacheDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
+        if (files.size <= MAX_DISK_ENTRIES) return
+        val sorted = files.sortedBy { it.lastModified() }
+        val excess = sorted.size - MAX_DISK_ENTRIES
+        for (i in 0 until excess) {
+            try {
+                sorted[i].delete()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun inferExtension(url: String?, mimeType: String?): String {
@@ -557,6 +642,7 @@ class FyreFontRegistry(
 
     companion object {
         const val MAX_FONT_BYTES: Int = 16 * 1024 * 1024
+        const val MAX_DISK_ENTRIES: Int = 64
 
         fun forContext(
             context: Context,

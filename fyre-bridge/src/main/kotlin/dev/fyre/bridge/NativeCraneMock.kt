@@ -123,6 +123,14 @@ object NativeCraneMock {
     const val EVENT_CONNECTION_STATE: Int = 6
     const val EVENT_FONT_FACE: Int = 7
 
+    // Wire kinds for nativeWireToJson (`crane_wire_kind`)
+    const val WIRE_KIND_SUBTREE_NODE: Int = 1
+    const val WIRE_KIND_RENDER_COMMIT: Int = 2
+    const val WIRE_KIND_INPUT_EVENT: Int = 3
+    const val WIRE_KIND_NAVIGATION_EVENT: Int = 4
+    const val WIRE_KIND_CLIENT_PROFILE: Int = 5
+    const val WIRE_KIND_DIALECT_MANIFEST: Int = 6
+
     // State introspection query kinds (`crane_query_kind`)
     const val QUERY_SUMMARY: Int = 1
     const val QUERY_OPEN_TABS: Int = 2
@@ -179,7 +187,7 @@ object NativeCraneMock {
         val isArm64 = osArch.contains("aarch64") || osArch.contains("arm64")
 
         val platformDir = when {
-            isMac -> "macos-arm64"
+            isMac -> if (isArm64) "macos-arm64" else "macos-x86_64"
             isArm64 -> "linux-aarch64"
             else -> "linux-x86_64"
         }
@@ -231,6 +239,10 @@ object NativeCraneMock {
     @JvmStatic
     external fun nativeVmlParse(vmlBytes: ByteArray, startNodeId: Long, extractEnvelope: Boolean): ByteArray?
 
+    // Returns envelope: u32 status + u64 nextNodeId + u32 errLine + u32 errCol + u32 payloadLen + payloadBytes
+    @JvmStatic
+    external fun nativeVmlParseEx(vmlBytes: ByteArray, startNodeId: Long, extractEnvelope: Boolean): ByteArray?
+
     @JvmStatic
     external fun nativeVmlSerialize(nodeWireBytes: ByteArray): ByteArray?
 
@@ -239,6 +251,9 @@ object NativeCraneMock {
 
     @JvmStatic
     external fun nativeVssResolveUrl(rawUrl: String, baseUrl: String?): String?
+
+    @JvmStatic
+    external fun nativeVssResolveUrlEx(rawUrl: String, baseUrl: String?, allowDataScheme: Boolean): String?
 
     @JvmStatic
     external fun nativeVssParse(cssBytes: ByteArray, baseUrl: String?): ByteArray?
@@ -252,8 +267,15 @@ object NativeCraneMock {
     @JvmStatic
     external fun nativeAcceptParse(header: String, dialectFilter: String?): ByteArray?
 
+    // Returns envelope: f64 quality (8B LE) + u32 profileWireLen + profileWireBytes (or null)
+    @JvmStatic
+    external fun nativeAcceptParseDetailed(header: String, dialectFilter: String?): ByteArray?
+
     @JvmStatic
     external fun nativeAcceptFormat(profileWireBytes: ByteArray): String?
+
+    @JvmStatic
+    external fun nativeWireToJson(kind: Int, wireBytes: ByteArray): String?
 
     // =========================================================================
     // GeometrySnapshot
@@ -346,6 +368,9 @@ object NativeCraneMock {
 
     @JvmStatic
     external fun nativeHostDestroy(handle: Long)
+
+    @JvmStatic
+    external fun nativeHostSetDelegate(handle: Long, callbackObj: NativeEventCallback?)
 
     @JvmStatic
     external fun nativeHostStart(handle: Long): Int
@@ -461,6 +486,18 @@ object NativeCraneMock {
 
     @JvmStatic
     external fun nativeHostLoadVml(handle: Long, tabId: Long, url: String?, vmlBytes: ByteArray): ByteArray?
+
+    @JvmStatic
+    external fun nativeHostLoadVmlEx(
+        handle: Long,
+        tabId: Long,
+        url: String?,
+        vmlBytes: ByteArray,
+        presentationHint: Int,
+    ): ByteArray?
+
+    @JvmStatic
+    external fun nativeHostAllocateNodeIds(handle: Long, tabId: Long, count: Long): Long
 
     @JvmStatic
     external fun nativeHostEmitOps(

@@ -252,7 +252,7 @@ object LocalVSSEngine {
     /**
      * Checks whether a stylesheet `Content-Type` or `<link type>` / `<style type>` matches
      * the active dialect (`text/<dialect>+vss` / `application/<dialect>+vss`) or generic
-     * `text/vss` / `text/css` (§3.1, §3.2).
+     * `text/vss` (§3.1, §3.2; `text/css` is rejected in `vss-spec v1.1.0` / `crane-mock v0.3.0`).
      */
     fun isContentTypeCompatible(
         rawContentType: String?,
@@ -260,7 +260,7 @@ object LocalVSSEngine {
     ): Boolean {
         if (rawContentType == null) return true
         val mediaType = rawContentType.substringBefore(';').trim().lowercase()
-        if (mediaType.isEmpty() || mediaType == "text/vss" || mediaType == "text/css") {
+        if (mediaType.isEmpty() || mediaType == "text/vss") {
             return true
         }
         val dialect = activeDialect.trim().lowercase()

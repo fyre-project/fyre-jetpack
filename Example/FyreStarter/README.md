@@ -14,7 +14,7 @@
    - Route marked `cache="offline"` persists through `FyreLifecycleTemplateStore` (`schemaVersion = 1` JSON envelope)
    - Non-blocking `FyreOfflineBannerView` when connectivity drops
 3. **RFC 9110 `Accept: text/jetpack+vml` Content Negotiation**:
-   - `/profile` negotiates per-device target (`phone`, `tablet`, `foldable`, `wearos`, `androidtv`, `androidxr`) using `FyreClientProfile`
+   - `/profile` negotiates per-device target (`android`, `tablet`, `foldable`, `wear-os`, `android-tv`, `android-xr`) using `FyreClientProfile`
 4. **Atomic `RenderOp` Interactivity**:
    - Counter increment/decrement updates a single text node via `host.emitOps(...)` without re-parsing the document
 5. **Strict Privacy Isolation**:
